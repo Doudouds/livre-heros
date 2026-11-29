@@ -10,6 +10,8 @@ import tarfile
 import uuid
 
 from engine.content import Content, ROOT
+from audio.tts_batch import atomic_json, digest, file_hash, receipt_matches
+from audio.take_tones import effective_profile
 
 
 def load_config(path):
@@ -70,6 +72,7 @@ def create_source_archive(root, destination):
 
 def safe_extract(archive_path, root):
     root = Path(root).resolve()
+    extracted = []
     with tarfile.open(archive_path, 'r:gz') as archive:
         for item in archive.getmembers():
             if not item.isfile():
@@ -77,7 +80,110 @@ def safe_extract(archive_path, root):
             target = (root/item.name).resolve()
             if not target.is_relative_to(root):
                 raise ValueError('L’archive distante contient un chemin hors du projet.')
+            extracted.append(target)
         archive.extractall(root, filter='data')
+    return extracted
+
+
+def localize_remote_paths(value, root, remote_root):
+    """Rebase absolute paths inside worker JSON onto the local project copy."""
+    root = Path(root).resolve()
+    prefix = remote_root.rstrip('/')
+    if isinstance(value,str):
+        if value == prefix:
+            return str(root)
+        if value.startswith(prefix+'/'):
+            relative = PurePosixPath(value).relative_to(PurePosixPath(prefix))
+            return str(root.joinpath(*relative.parts))
+        return value
+    if isinstance(value,list):
+        return [localize_remote_paths(item,root,prefix) for item in value]
+    if isinstance(value,dict):
+        return {localize_remote_paths(key,root,prefix):localize_remote_paths(item,root,prefix)
+                for key,item in value.items()}
+    return value
+
+
+def localize_result_paths(paths, root, remote_root):
+    """Translate worker-root references in returned JSON/JSONL metadata."""
+    for path in paths:
+        if path.suffix.lower() not in ('.json','.jsonl'):
+            continue
+        try:
+            original = path.read_text(encoding='utf-8')
+            if path.suffix.lower()=='.jsonl':
+                lines = original.splitlines(keepends=True)
+                rewritten = ''.join(json.dumps(localize_remote_paths(json.loads(line),root,remote_root),
+                                                ensure_ascii=False)+('\n' if line.endswith(('\n','\r')) else '')
+                                    for line in lines if line.strip())
+            else:
+                rewritten = json.dumps(localize_remote_paths(json.loads(original),root,remote_root),
+                                        ensure_ascii=False,indent=2)+'\n'
+        except (OSError,UnicodeError,json.JSONDecodeError):
+            continue
+        if rewritten != original:
+            temporary = path.with_name(path.name+'.'+uuid.uuid4().hex+'.partial')
+            try:
+                temporary.write_text(rewritten,encoding='utf-8',newline='\n')
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+
+def localize_receipt_identities(paths, root, generator_args):
+    """Recompute output identities with local plan paths after an SSH run."""
+    from engine.audio_admin import within
+    from tools.generate_story_audio import parser, plans_for_book
+    root = Path(root).resolve()
+    try:
+        args = parser().parse_args(generator_args)
+        content = Content(root)
+        configured = content.config.get('book_audio_roots',{}).get(args.book)
+        if not configured:
+            return
+        args.output_dir = within(root,root/configured)
+        plans = {plan['segment_id']:plan for plan in plans_for_book(args,content)}
+    except (OSError,ValueError,KeyError,TypeError,SystemExit):
+        return
+    for path in paths:
+        if path.suffix.lower() != '.json' or not path.name.lower().endswith('.wav.json'):
+            continue
+        try:
+            receipt = json.loads(path.read_text(encoding='utf-8'))
+            plan = plans.get(receipt.get('segment_id'))
+            if (not plan or receipt.get('text') != plan['text']
+                    or not receipt.get('verification',{}).get('passed')
+                    or not receipt.get('verification',{}).get('final_review_required')
+                    or receipt.get('verification',{}).get('review_verifier') != 'Whisper Medium'):
+                continue
+            target = Path(plan['output_file'])
+            if not receipt_matches(target,receipt.get('identity','')):
+                continue
+            recipes = []
+            for component in receipt.get('components',[]):
+                component_path = Path(component['file']).resolve()
+                if not component_path.is_relative_to(root) or file_hash(component_path) != component['sha256']:
+                    raise ValueError('Prise rapatriée absente ou empreinte incorrecte.')
+                recipe_path = component_path.parent.parent/'recipe.json'
+                recipe = Content.read(recipe_path)
+                if recipe.get('palette_sha256') != plan['palette_sha256']:
+                    raise ValueError('La palette de la prise distante ne correspond pas au plan local.')
+                recipes.append(recipe)
+            if not recipes:
+                continue
+            recipe = recipes[0]
+            if any(r['model'] != recipe['model'] or r['environment'] != recipe['environment']
+                   or r['torch_threads'] != recipe['torch_threads'] for r in recipes[1:]):
+                raise ValueError('Les portions rapatriées n’utilisent pas la même recette.')
+            profile = digest(dict(plan=plan,voice=receipt['voice_sha256'],model=recipe['model'],
+                                  environment=recipe['environment'],threads=recipe['torch_threads'],
+                                  pipeline='faithful-styled-v1'))
+            receipt['profile'] = profile
+            receipt['effective_profile'] = effective_profile(profile,receipt.get('tone_overrides',{}))
+            receipt['identity'] = digest(dict(profile=profile,text=plan['text'],segment_id=plan['segment_id']))
+            atomic_json(path,receipt)
+        except (OSError,ValueError,KeyError,TypeError):
+            continue
 
 
 def run_remote(root, config_path, request_id, book, generator_args):
@@ -137,7 +243,9 @@ def run_remote(root, config_path, request_id, book, generator_args):
         try:
             subprocess.run(['scp', '-q', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
                             remote_result, str(local_result)], check=True, timeout=120)
-            safe_extract(local_result, root)
+            extracted = safe_extract(local_result, root)
+            localize_result_paths(extracted,root,config['root'])
+            localize_receipt_identities(extracted,root,generator_args)
             try:
                 acknowledge_remote(config,book)
             except (OSError, subprocess.SubprocessError) as exc:

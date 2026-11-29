@@ -6,8 +6,11 @@ import time
 import unittest
 import tarfile
 from unittest.mock import patch, PropertyMock
+from types import SimpleNamespace
 
-from engine.remote_audio import create_source_archive, load_config, run_remote, safe_extract
+from engine.remote_audio import (create_source_archive, load_config, run_remote, safe_extract,
+                                 localize_result_paths, localize_receipt_identities)
+from audio.tts_batch import atomic_json, atomic_wave, digest, file_hash, receipt_path, PCM
 from engine.remote_audio_worker import changed_files
 import engine.remote_audio_worker as worker
 from engine.audio_admin import AdminJobs, AudioInventory
@@ -54,6 +57,64 @@ class RemoteAudioTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 safe_extract(archive_path,root)
 
+    def test_returned_worker_paths_are_rebased_to_local_project(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            report=root/'reports/admin/jobs/request/status.json'
+            report.parent.mkdir(parents=True)
+            report.write_text(json.dumps({'components':[{'file':'/home/worker/project/audio/part.wav'}],
+                                          'message':'/home/worker/projectile stays text'}),encoding='utf-8')
+            localize_result_paths([report],root,'/home/worker/project')
+            value=json.loads(report.read_text(encoding='utf-8'))
+            self.assertEqual(Path(value['components'][0]['file']),root/'audio/part.wav')
+            self.assertEqual(value['message'],'/home/worker/projectile stays text')
+
+    def test_returned_receipt_identity_is_rebased_to_local_output_plan(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            target=root/'audio/out.wav';target.parent.mkdir()
+            component=root/'audio/cache/profile/components/part.wav';component.parent.mkdir(parents=True)
+            atomic_wave(target,PCM(8000,b'\0\0'*8000))
+            atomic_wave(component,PCM(8000,b'\1\0'*8000))
+            recipe=dict(palette_sha256='palette',model={'repo':'test'},environment={'versions':{'torch':'test'}},torch_threads=2)
+            recipe_path=component.parent.parent/'recipe.json'
+            atomic_json(recipe_path,recipe)
+            plan=dict(book='book',segment_id='segment',text='Une phrase correcte.',output_file=str(target),
+                      palette_sha256='palette',spans=[dict(emotion='neutral')])
+            remote_plan={**plan,'output_file':'/home/worker/project/audio/out.wav'}
+            voice='voice-sha'
+            remote_profile=digest(dict(plan=remote_plan,voice=voice,model=recipe['model'],
+                                       environment=recipe['environment'],threads=recipe['torch_threads'],
+                                       pipeline='faithful-styled-v1'))
+            remote_identity=digest(dict(profile=remote_profile,text=plan['text'],segment_id=plan['segment_id']))
+            receipt=dict(identity=remote_identity,profile=remote_profile,sha256=file_hash(target),
+                         segment_id='segment',text=plan['text'],voice_sha256=voice,tone_overrides={},
+                         components=[dict(file=str(component),sha256=file_hash(component))],
+                         verification=dict(passed=True,final_review_required=True,review_verifier='Whisper Medium'))
+            atomic_json(receipt_path(target),receipt)
+
+            class FakeContent:
+                def __init__(self,project):
+                    self.config={'book_audio_roots':{'book':'audio'}}
+                @staticmethod
+                def read(path):
+                    return json.loads(Path(path).read_text(encoding='utf-8'))
+            class FakeParser:
+                @staticmethod
+                def parse_args(args):
+                    return SimpleNamespace(book='book')
+            with patch('engine.remote_audio.Content',FakeContent), \
+                 patch('tools.generate_story_audio.parser',return_value=FakeParser()), \
+                 patch('tools.generate_story_audio.plans_for_book',return_value=[plan]):
+                localize_receipt_identities([receipt_path(target)],root,['--book','book'])
+
+            updated=json.loads(receipt_path(target).read_text(encoding='utf-8'))
+            local_profile=digest(dict(plan=plan,voice=voice,model=recipe['model'],
+                                      environment=recipe['environment'],threads=recipe['torch_threads'],
+                                      pipeline='faithful-styled-v1'))
+            self.assertNotEqual(updated['identity'],remote_identity)
+            self.assertEqual(updated['profile'],local_profile)
+
     def test_worker_config_and_targeted_report_delta(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
@@ -85,14 +146,22 @@ class RemoteAudioTests(unittest.TestCase):
                 if command[0]=='ssh':
                     return type('Result',(),{'returncode':0})()
                 if command[0]=='scp' and command[-1].endswith('remote-result-'+'a'*32+'.tar.gz'):
-                    with tarfile.open(command[-1],'w:gz'):
-                        pass
+                    import io
+                    result=json.dumps({'components':[{'file':'/home/edouard/livre-heros-worker/audio/part.wav'}]}).encode()
+                    with tarfile.open(command[-1],'w:gz') as archive:
+                        member=tarfile.TarInfo('audio/experiments/book/files/segment.wav.json')
+                        member.size=len(result)
+                        archive.addfile(member,io.BytesIO(result))
                 return type('Result',(),{'returncode':0})()
 
             with patch('engine.remote_audio.shutil.which',return_value='ssh'), \
                  patch('engine.remote_audio.checked_ssh'), \
                  patch('engine.remote_audio.subprocess.run',side_effect=fake_run):
                 self.assertEqual(run_remote(root,config,'a'*32,'book',['--book','book']),0)
+
+            returned=root/'audio/experiments/book/files/segment.wav.json'
+            self.assertEqual(Path(json.loads(returned.read_text(encoding='utf-8'))['components'][0]['file']),
+                             root/'audio/part.wav')
 
             bootstrap=next(i for i,call in enumerate(calls)
                            if call[0]=='scp' and call[-2].endswith('remote_audio_worker.py'))
