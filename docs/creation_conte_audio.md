@@ -25,7 +25,10 @@ crée pas les 11 WAV automatiques.
    Conserver le texte préparé et les pages d'origine dans les métadonnées.
 2. Reprendre presque exactement le récit, dans son ordre, avec un narrateur à
    la **troisième personne**. Garder les dialogues et le dénouement. Ne pas
-   remplacer le récit par un résumé ou une réécriture vague.
+   remplacer le récit par un résumé ou une réécriture vague. Si une forme
+   ancienne est susceptible d'être confondue par l'ASR, une reformulation
+   moderne très courte et de même sens est permise à l'import ; elle doit être
+   tracée pour relecture, sans retirer mécaniquement les accents.
 3. Ajouter deux choix à chaque arrêt naturel. Les choix changent un geste,
    une réaction ou une courte conséquence, puis rejoignent les événements du
    texte source. Les raccords restent distincts des paragraphes canoniques.

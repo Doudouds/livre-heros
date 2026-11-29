@@ -216,7 +216,7 @@ class RegenerationTests(unittest.TestCase):
 
 
 def import_response(texts):
-    return dict(segments=[dict(title='Passage '+str(i+1),text=text,
+    return dict(speech_corrections=[],segments=[dict(title='Passage '+str(i+1),text=text,
                   audio_markup=render_markup(text,[dict(text=text,emotion='neutral')]),
                   choice_question='Que doit faire la jeune fille ?' if i<len(texts)-1 else '',
                   choices=[dict(text='Regarder le chemin',consequence='Elle regarda le chemin.',
@@ -267,6 +267,32 @@ class ImportTests(unittest.TestCase):
             AdminJobs(self.root).start_audio(self.draft,both=True)
         with self.assertRaises(ValueError):
             self.service.publish(self.draft)
+
+    def test_speech_friendly_corrections_are_explicit_and_keep_raw_source(self):
+        original = self.texts[1]
+        replacement = 'Elle rentra chez elle et retrouva les siens.'
+        candidate = import_response([self.texts[0],replacement])
+        candidate['speech_corrections'] = [dict(original=original,replacement=replacement,
+                                                  reason='Évite une forme homophone difficile à vérifier.')]
+        atomic_json(self.folder/'candidate.json',candidate)
+        book = self.service.validate(self.draft)
+        self.assertEqual(book['source']['speech_corrections'],candidate['speech_corrections'])
+        self.assertTrue(book['source']['canonical_text'].endswith('_canonical.txt'))
+        request = Content.read(self.folder/'request.json'); request['status']='prepared'
+        atomic_json(self.folder/'request.json',request)
+        self.service.publish(self.draft)
+        raw = self.root/book['source']['file']
+        canonical = self.root/book['source']['canonical_text']
+        self.assertIn(original,raw.read_text(encoding='utf-8'))
+        self.assertIn(replacement,canonical.read_text(encoding='utf-8'))
+        self.assertEqual(Content.read(self.root/f'content/books/{self.draft}.json')['source']['sha256'],
+                         file_hash(raw))
+
+    def test_unrecorded_source_rewrite_is_rejected(self):
+        candidate = import_response([self.texts[0],'Elle rentra chez elle autrement.'])
+        atomic_json(self.folder/'candidate.json',candidate)
+        with self.assertRaisesRegex(ValueError,'corrections vocales déclarées'):
+            self.service.validate(self.draft)
 
     def test_preview_approval_requires_both_verified_files_and_detects_changed_reference(self):
         request = Content.read(self.folder/'request.json'); request['status']='prepared'
@@ -327,6 +353,9 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(command[-1],'-')
         self.assertNotIn('Un conte de test',command)
         self.assertTrue(Path(jobs.spec['stdin']).is_file())
+        prompt = Path(jobs.spec['stdin']).read_text(encoding='utf-8')
+        self.assertIn('Ne supprime jamais mécaniquement les accents circonflexes',prompt)
+        self.assertIn('speech_corrections',Content.read(self.folder/'schema.json')['required'])
         atomic_json(self.folder/'candidate.json',import_response(self.texts))
         jobs.finish()
         self.assertEqual(Content.read(self.folder/'request.json')['status'],'prepared')

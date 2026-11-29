@@ -17,9 +17,16 @@
   "admin_preview_required": true,
   "source": {
     "file": "content/authored/books/conte_les_trois_cheveux_d_or_du_diable_57ff02a8_source.txt",
-    "canonical_text": "content/authored/books/conte_les_trois_cheveux_d_or_du_diable_57ff02a8_source.txt",
+    "canonical_text": "content/authored/books/conte_les_trois_cheveux_d_or_du_diable_57ff02a8_canonical.txt",
     "sha256": "46b415dc59c8196f2bda6e25104f74b28d8e2bef60f71ac0b789b7baa7c7af70",
-    "canonical_sha256": "46b415dc59c8196f2bda6e25104f74b28d8e2bef60f71ac0b789b7baa7c7af70"
+    "canonical_sha256": "eb1d07ef35df23f893acbeadf74b851a7179f092827d37f32e658316b2c5116b",
+    "speech_corrections": [
+      {
+        "original": "Sur ces entrefaites, le roi passa par le village, sans que personne le reconnût;",
+        "replacement": "Sur ces entrefaites, le roi passa par le village sans être reconnu;",
+        "reason": "La forme ancienne « reconnût » est homophone de graphies que Whisper retranscrit autrement en fin de portion."
+      }
+    ]
   },
   "audio_intro": {
     "author_credit": "des frères Grimm",
@@ -51,8 +58,8 @@
       "id": "conte_les_trois_cheveux_d_or_du_diable_57ff02a8_01",
       "rank": 1,
       "title": "La prédiction",
-      "text": "Il était une fois une pauvre femme qui mit au monde un fils, et comme il était coiffé quand il naquit, on lui prédit que, dans sa quatorzième année, il épouserait la fille du roi. Sur ces entrefaites, le roi passa par le village, sans que personne le reconnût; et comme il demandait ce qu'il y avait de nouveau, on lui répondit qu'il venait de naître un enfant coiffé, que tout ce qu'il entreprendrait lui réussirait, et qu'on lui avait prédit que, lorsqu'il aurait quatorze ans, il épouserait la fille du roi.",
-      "audio_markup": "<voix emotion=\"neutral\" speaker=\"narrateur\">Il était une fois une pauvre femme qui mit au monde un fils, et comme il était coiffé quand il naquit, on lui prédit que, dans sa quatorzième année, il épouserait la fille du roi. Sur ces entrefaites, le roi passa par le village, sans que personne le reconnût; et comme il demandait ce qu'il y avait de nouveau, on lui répondit qu'il venait de naître un enfant coiffé, que tout ce qu'il entreprendrait lui réussirait, et qu'on lui avait prédit que, lorsqu'il aurait quatorze ans, il épouserait la fille du roi.</voix>",
+      "text": "Il était une fois une pauvre femme qui mit au monde un fils, et comme il était coiffé quand il naquit, on lui prédit que, dans sa quatorzième année, il épouserait la fille du roi. Sur ces entrefaites, le roi passa par le village sans être reconnu; et comme il demandait ce qu'il y avait de nouveau, on lui répondit qu'il venait de naître un enfant coiffé, que tout ce qu'il entreprendrait lui réussirait, et qu'on lui avait prédit que, lorsqu'il aurait quatorze ans, il épouserait la fille du roi.",
+      "audio_markup": "<voix emotion=\"neutral\" speaker=\"narrateur\">Il était une fois une pauvre femme qui mit au monde un fils, et comme il était coiffé quand il naquit, on lui prédit que, dans sa quatorzième année, il épouserait la fille du roi. Sur ces entrefaites, le roi passa par le village sans être reconnu; et comme il demandait ce qu'il y avait de nouveau, on lui répondit qu'il venait de naître un enfant coiffé, que tout ce qu'il entreprendrait lui réussirait, et qu'on lui avait prédit que, lorsqu'il aurait quatorze ans, il épouserait la fille du roi.</voix>",
       "kind": "decision",
       "choices": [
         {
@@ -90,7 +97,7 @@
       "choice_audio_markup": "<voix emotion=\"neutral\" speaker=\"narrateur\">Comment le roi accueille-t-il cette prédiction ? Choix 1 : Il garde un visage calme en écoutant le villageois. Ou choix 2 : Il laisse paraître son mécontentement devant les habitants.</voix>",
       "audio_spans": [
         {
-          "text": "Il était une fois une pauvre femme qui mit au monde un fils, et comme il était coiffé quand il naquit, on lui prédit que, dans sa quatorzième année, il épouserait la fille du roi. Sur ces entrefaites, le roi passa par le village, sans que personne le reconnût; et comme il demandait ce qu'il y avait de nouveau, on lui répondit qu'il venait de naître un enfant coiffé, que tout ce qu'il entreprendrait lui réussirait, et qu'on lui avait prédit que, lorsqu'il aurait quatorze ans, il épouserait la fille du roi.",
+          "text": "Il était une fois une pauvre femme qui mit au monde un fils, et comme il était coiffé quand il naquit, on lui prédit que, dans sa quatorzième année, il épouserait la fille du roi. Sur ces entrefaites, le roi passa par le village sans être reconnu; et comme il demandait ce qu'il y avait de nouveau, on lui répondit qu'il venait de naître un enfant coiffé, que tout ce qu'il entreprendrait lui réussirait, et qu'on lui avait prédit que, lorsqu'il aurait quatorze ans, il épouserait la fille du roi.",
           "speaker": "narrateur",
           "emotion": "neutral"
         }

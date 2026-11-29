@@ -150,6 +150,22 @@ class WindowsAndJobTests(unittest.TestCase):
 
 
 class PortionUITests(unittest.TestCase):
+    def test_import_actions_stay_inside_admin_window_at_minimum_size(self):
+        import tkinter as tk
+        from ui.pc_ui import PcUI
+        root=tk.Tk();root.withdraw();app=None
+        try:
+            app=PcUI(root,Content());app.open_admin();panel=app.admin_window
+            root.deiconify();panel.window.deiconify();panel.window.geometry('940x660')
+            panel.tabs.select(1);root.update();panel.window.update()
+            for button in (panel.save_draft_button,panel.codex_button,panel.publish_button):
+                self.assertTrue(button.winfo_ismapped(),button.cget('text'))
+                self.assertLess(button.winfo_rooty()+button.winfo_height(),
+                                panel.window.winfo_rooty()+panel.window.winfo_height(),button.cget('text'))
+        finally:
+            if app: app.close()
+            elif root.winfo_exists(): root.destroy()
+
     def test_dropdown_routes_emotion_and_busy_or_failed_portion_is_visible(self):
         import tkinter as tk
         from ui.pc_ui import PcUI

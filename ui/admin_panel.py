@@ -246,10 +246,12 @@ class AdminPanel:
         self.import_tabs.add(preview_frame,text='Brouillon préparé · à relire')
         self.source = self._text(source_frame,readonly=False)
         self.preview = self._text(preview_frame)
+        controls = ttk.Frame(frame)
+        controls.pack(side='bottom',fill='x',pady=(8,0),before=self.import_tabs)
         self.codex_status = tk.StringVar(value='Codex CLI : '+('installé sur ce PC' if codex_executable() else 'installation requise'))
-        ttk.Label(frame,textvariable=self.codex_status,wraplength=1050).pack(anchor='w',pady=(8,4))
-        ttk.Label(frame,text='« Préparer avec Codex » utilise votre connexion Codex et transmet le texte au service. Le brouillon reste local ; aucun audio n’est lancé pendant cette préparation.',wraplength=1050,style='Sub.TLabel').pack(anchor='w')
-        actions = ttk.Frame(frame)
+        ttk.Label(controls,textvariable=self.codex_status,wraplength=1050).pack(anchor='w',pady=(0,4))
+        ttk.Label(controls,text='« Préparer avec Codex » utilise votre connexion Codex et transmet le texte au service. Le brouillon reste local ; aucun audio n’est lancé pendant cette préparation.',wraplength=1050,style='Sub.TLabel').pack(anchor='w')
+        actions = ttk.Frame(controls)
         actions.pack(fill='x',pady=(8,0))
         self.save_draft_button = ttk.Button(actions,text='Enregistrer un brouillon',command=self.save_draft,style='Audio.TButton')
         actions.columnconfigure(0,weight=1)
@@ -602,6 +604,11 @@ class AdminPanel:
         lines = []
         if book:
             lines = [book['audio_intro']['text']]
+            corrections = book.get('source',{}).get('speech_corrections',[])
+            if corrections:
+                lines += ['', 'Corrections vocales à relire :']
+                lines.extend(f'• {item["original"]} → {item["replacement"]} ({item["reason"]})'
+                             for item in corrections)
             for scene in book['scenes']:
                 lines += [f'\n{scene["rank"]}. {scene["title"]}',scene['text'],
                           'Tons : '+', '.join(dict.fromkeys(EMOTIONS.get(s['emotion'],s['emotion']) for s in scene['audio_spans']))]

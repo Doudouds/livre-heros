@@ -128,7 +128,10 @@ fichiers effectivement disponibles et leurs reçus.
 4. Relire l'onglet **Brouillon préparé · à relire**, puis cliquer sur
    **Intégrer le brouillon relu**. Une réponse invalide ou incomplète reste un
    brouillon ; elle n'entre pas dans la bibliothèque. La concaténation des
-   corps des scènes doit reproduire tout le texte importé, espaces normalisés.
+   corps doit reproduire le texte importé, espaces normalisés, à l'exception
+   des reformulations vocales explicitement tracées et affichées dans l'aperçu.
+   Le fichier source original est conservé ; le texte canonique audio corrigé
+   est enregistré séparément. Les accents ne sont jamais supprimés en bloc.
    Les tons inconnus, balises inexactes ou décisions sans deux choix sont refusés.
 5. Dans l'onglet audio, lancer **Générer les premiers audios · 2 modes**. Écouter
    le premier fichier de chaque version, puis **Valider les premiers audios
