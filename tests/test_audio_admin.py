@@ -397,6 +397,26 @@ class ImportTests(unittest.TestCase):
 
 
 class JobTests(unittest.TestCase):
+    def test_remote_shutdown_runs_only_after_successful_job(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as temp:
+            root=Path(temp)
+            jobs=AdminJobs(root)
+            intent={'kind':'audio','shutdown_after_success':True}
+            with patch('engine.remote_audio.schedule_shutdown') as shutdown:
+                jobs.start('Génération',intent,lambda folder:[dict(
+                    command=[sys.executable,'-c','pass'],remote={'config':'worker.json'})])
+                jobs.thread.join(timeout=10)
+                self.assertEqual(jobs.snapshot()['status'],'succeeded')
+                shutdown.assert_called_once_with('worker.json')
+
+                failed=AdminJobs(root)
+                shutdown.reset_mock()
+                failed.start('Génération',intent,lambda folder:[dict(
+                    command=[sys.executable,'-c','raise SystemExit(2)'],remote={'config':'worker.json'})])
+                failed.thread.join(timeout=10)
+                self.assertEqual(failed.snapshot()['status'],'failed')
+                shutdown.assert_not_called()
+
     def test_audio_progress_counts_completed_files_across_modes(self):
         state = dict(status='running',command_index=0,intent={'kind':'audio'},commands=[
             {'progress_total':3},{'progress_total':2}])
@@ -502,6 +522,8 @@ class AdminUITests(unittest.TestCase):
                 app.open_admin()
                 panel = app.admin_window
                 panel.window.withdraw()
+                self.assertFalse(panel.shutdown_after_success.get())
+                self.assertEqual(str(panel.shutdown_checkbutton['state']),'normal')
                 panel.book_combo.current(panel.book_ids.index('roi_grenouille'))
                 panel.refresh_rows()
                 root.update()
@@ -510,9 +532,11 @@ class AdminUITests(unittest.TestCase):
                 selected = panel.tree.get_children()[6]
                 panel.tree.selection_set(selected); root.update()
                 with patch.object(panel.jobs,'start_audio') as start:
+                    panel.shutdown_after_success.set(True)
                     panel.regenerate_button.invoke()
                     self.assertEqual(start.call_args.kwargs['segment_id'],selected)
                     self.assertTrue(start.call_args.kwargs['regenerate'])
+                    self.assertTrue(start.call_args.kwargs['shutdown_after_success'])
                     panel.portion_tree.selection_set('2'); root.update()
                     panel.regenerate_portions_button.invoke()
                     self.assertEqual(start.call_args.kwargs['spans'],[2])

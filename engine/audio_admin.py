@@ -357,7 +357,8 @@ class AdminJobs:
         atomic_json(Path(self.current['folder'])/'job.json',self.current)
 
     def start_audio(self, book_id, automatic=False, segment_id=None, regenerate=False, both=False, first=False,
-                    regeneration_id=None, spans=None, restore_take=None, emotion=None):
+                    regeneration_id=None, spans=None, restore_take=None, emotion=None,
+                    shutdown_after_success=False):
         inventory = AudioInventory(self.root)
         if regenerate and not segment_id:
             raise ValueError('Sélectionner un audio pour demander une nouvelle prise.')
@@ -377,13 +378,16 @@ class AdminJobs:
         if restore_take and (regenerate or not selected or both or first or
                              not any(v['key']==restore_take and not v['current'] for v in inventory.takes(selected['plan']))):
             raise ValueError('Sélectionner une ancienne prise validée de ce segment.')
+        if shutdown_after_success and not self.remote_config_path.is_file():
+            raise ValueError('L’extinction automatique nécessite un worker SSH configuré.')
         if not first and not inventory.preview_approved(book_id):
             first_ids = {values[0]['plan']['segment_id'] for values in rows.values()}
             if not segment_id or segment_id not in first_ids:
                 raise ValueError('Écouter puis valider les premiers audios des deux modes avant de compléter ce conte.')
         token = regeneration_id or uuid.uuid4().hex
         intent = dict(kind='audio',book_id=book_id,automatic=automatic,segment_id=segment_id,
-                      regenerate=regenerate,both=both,first=first,regeneration_id=token,spans=spans,restore_take=restore_take,emotion=emotion)
+                      regenerate=regenerate,both=both,first=first,regeneration_id=token,spans=spans,
+                      restore_take=restore_take,emotion=emotion,shutdown_after_success=bool(shutdown_after_success))
         def specifications(folder):
             specs = []
             remote_config = None
@@ -495,6 +499,15 @@ class AdminJobs:
                         errors = self.report_errors(self.current)
                         if errors:
                             raise ValueError('\n'.join(errors))
+                        if self.current.get('intent',{}).get('shutdown_after_success'):
+                            remote = next((spec.get('remote') for spec in self.current.get('commands',[])
+                                           if spec.get('remote')),None)
+                            if not remote:
+                                raise ValueError('L’extinction automatique est indisponible pour cette tâche locale.')
+                            with Path(self.current['log']).open('a',encoding='utf-8') as log:
+                                log.write('\nGénération validée et rapports récupérés ; programmation de l’extinction du PC fixe…\n')
+                            from engine.remote_audio import schedule_shutdown
+                            schedule_shutdown(remote['config'])
                     if finish:
                         finish()
                     status = 'succeeded'

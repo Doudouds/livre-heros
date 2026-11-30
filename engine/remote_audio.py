@@ -274,6 +274,20 @@ def checked_ssh(config, remote_command, timeout=30):
                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 
 
+def schedule_shutdown(config_path):
+    """Schedule shutdown only after remote results have been transferred."""
+    config = load_config(config_path)
+    unit = 'codex-audio-shutdown-'+uuid.uuid4().hex[:12]
+    command = shlex.join(['sudo','-n','systemd-run','--quiet','--unit',unit,
+                          '--on-active=30s','/usr/bin/systemctl','poweroff'])
+    try:
+        checked_ssh(config,command,timeout=15)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or '').strip()
+        raise RuntimeError('Impossible de programmer l’extinction du PC fixe.'+
+                           (f' {detail}' if detail else ' Vérifier les droits sudo du compte SSH.')) from exc
+
+
 def acknowledge_remote(config, book):
     command = [config['python'], '-m', 'engine.remote_audio_worker', 'ack',
                '--root', config['root'], '--request-id', '00000000000000000000000000000000',

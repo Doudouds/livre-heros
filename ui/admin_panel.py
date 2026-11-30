@@ -152,6 +152,12 @@ class AdminPanel:
         self.approve_button.pack(side='left',padx=8)
         self.all_button = ttk.Button(bottom,text='Compléter les deux versions',command=self.generate_all,style='Audio.TButton')
         self.all_button.pack(side='left')
+        self.shutdown_after_success = tk.BooleanVar(value=False)
+        self.shutdown_checkbutton = ttk.Checkbutton(
+            bottom,text='Éteindre le PC fixe après réussite',variable=self.shutdown_after_success)
+        self.shutdown_checkbutton.pack(side='right',padx=(8,0))
+        self.shutdown_checkbutton.configure(
+            state='normal' if self.jobs.remote_config_path.is_file() else 'disabled')
 
     def _portions_tab(self, frame):
         ttk.Label(frame,text='Choisir une portion ; Ctrl + clic pour en choisir plusieurs.',wraplength=560).pack(anchor='w',pady=6)
@@ -549,6 +555,7 @@ class AdminPanel:
     def audio_job(self, **options):
         try:
             self._stop_players()
+            options.setdefault('shutdown_after_success',self.shutdown_after_success.get())
             self.jobs.start_audio(self.selected_book(),**options)
             self.update_buttons()
         except (OSError,RuntimeError,ValueError) as exc:

@@ -8,7 +8,7 @@ import tarfile
 from unittest.mock import patch, PropertyMock
 from types import SimpleNamespace
 
-from engine.remote_audio import (create_source_archive, load_config, run_remote, safe_extract,
+from engine.remote_audio import (create_source_archive, load_config, run_remote, safe_extract, schedule_shutdown,
                                  localize_result_paths, localize_receipt_identities)
 from audio.tts_batch import atomic_json, atomic_wave, digest, file_hash, receipt_path, PCM
 from engine.remote_audio_worker import changed_files
@@ -129,6 +129,21 @@ class RemoteAudioTests(unittest.TestCase):
             paths=changed_files(root,'book',time.time_ns()-1_000_000_000,'request',str(report))
             self.assertIn(report,paths)
 
+    def test_shutdown_is_scheduled_over_ssh_with_a_delay(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config=Path(temp)/'worker.json'
+            config.write_text(json.dumps({'target':'edouard@debianPC',
+                'root':'/home/edouard/livre-heros-worker',
+                'python':'/home/edouard/livre-heros-worker/.venv-tts/bin/python','threads':4}),encoding='utf-8')
+            with patch('engine.remote_audio.checked_ssh') as checked:
+                schedule_shutdown(config)
+            args=checked.call_args.args
+            self.assertEqual(args[0]['target'],'edouard@debianPC')
+            self.assertIn('sudo -n systemd-run',args[1])
+            self.assertIn('--on-active=30s',args[1])
+            self.assertIn('/usr/bin/systemctl poweroff',args[1])
+            self.assertEqual(checked.call_args.kwargs['timeout'],15)
+
     def test_remote_run_bootstraps_worker_before_invoking_module(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
@@ -180,8 +195,10 @@ class RemoteAudioTests(unittest.TestCase):
             with patch.object(AdminJobs,'remote_config_path',new_callable=PropertyMock,return_value=config), \
                  patch.object(jobs,'start') as start:
                 jobs.start_audio('roi_grenouille',segment_id=row['plan']['segment_id'],regenerate=True,
-                                 spans=[2],emotion='joie')
+                                 spans=[2],emotion='joie',shutdown_after_success=True)
+                intent=start.call_args.args[1]
                 specs=start.call_args.args[2](ROOT/'reports/admin/fake-remote-job')
+            self.assertTrue(intent['shutdown_after_success'])
             command=specs[0]['command']
             self.assertEqual(command[:3],[sys.executable,'-m','engine.remote_audio'])
             self.assertIn('--span',command)
