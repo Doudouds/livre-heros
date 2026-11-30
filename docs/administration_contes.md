@@ -112,11 +112,12 @@ génération pour libérer les WAV ; le passage du lecteur reste sélectionné.
 
 La case **Éteindre le PC fixe après réussite** est disponible lorsque le worker
 SSH est configuré et reste décochée par défaut. Si elle est cochée, le panneau
-programme l’arrêt du PC fixe 30 secondes après la réussite de la génération,
+programme l’arrêt du PC fixe une minute après la réussite de la génération,
 la validation de ses audios et la récupération des rapports. Une tâche échouée
 ou arrêtée ne déclenche pas l’extinction. Le compte SSH doit pouvoir exécuter
-sans mot de passe `sudo systemd-run` et `systemctl poweroff` ; sinon la tâche
-signale l’échec de programmation et le PC reste allumé.
+sans mot de passe `sudo /usr/sbin/shutdown -h +1` ; sinon la tâche signale
+l’échec de programmation et le PC reste allumé. Le délai système est d’une
+minute.
 
 Une action sur un seul morceau écrit son suivi dans le dossier de sa tâche,
 sans remplacer le rapport du lot complet. La liste du panneau consulte les

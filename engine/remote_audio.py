@@ -277,9 +277,7 @@ def checked_ssh(config, remote_command, timeout=30):
 def schedule_shutdown(config_path):
     """Schedule shutdown only after remote results have been transferred."""
     config = load_config(config_path)
-    unit = 'codex-audio-shutdown-'+uuid.uuid4().hex[:12]
-    command = shlex.join(['sudo','-n','systemd-run','--quiet','--unit',unit,
-                          '--on-active=30s','/usr/bin/systemctl','poweroff'])
+    command = shlex.join(['sudo','-n','/usr/sbin/shutdown','-h','+1'])
     try:
         checked_ssh(config,command,timeout=15)
     except subprocess.CalledProcessError as exc:
