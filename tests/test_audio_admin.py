@@ -430,6 +430,22 @@ class JobTests(unittest.TestCase):
         progress = audio_job_progress(state,'')
         self.assertEqual((progress['percent'],progress['completed'],progress['total']),(100,5,5))
 
+    def test_audio_progress_keeps_segment_header_after_long_sampling_log(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as temp:
+            root=Path(temp)
+            log_path=root/'long-job.log'
+            log_path.write_text('--- audio 1/2 ---\nSegment 13/23 | Au moulin\n'+
+                                ('Sampling: 20%|██        | 200/1000 [00:30<02:00, 4.00it/s]\n'*1200)+
+                                '  Chargement de Chatterbox, avec les mêmes poids…\n',encoding='utf-8')
+            jobs=AdminJobs(root)
+            jobs.current=dict(status='running',command_index=0,intent={'kind':'audio'},commands=[
+                {'progress_total':23,'progress_mode':'Jeu interactif'},
+                {'progress_total':21,'progress_mode':'Écoute automatique'}],log=str(log_path))
+            progress=audio_job_progress(jobs.current,jobs.progress_log_tail())
+            self.assertEqual((progress['completed'],progress['total'],progress['percent']),(12,44,27))
+            self.assertEqual(progress['current'],'Jeu interactif · Segment 13/23 en cours')
+            self.assertEqual(progress['stage'],'Chargement de Chatterbox')
+
     def test_audio_progress_reports_live_portion_and_chatterbox_sampling(self):
         state = dict(status='running',command_index=0,intent={'kind':'audio'},commands=[
             {'progress_total':1,'progress_mode':'Jeu interactif'},

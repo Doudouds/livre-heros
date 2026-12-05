@@ -600,8 +600,13 @@ class AdminJobs:
         except OSError:
             return ''
 
-    def progress_log_tail(self, limit=16000):
-        """Tail brut destiné au statut, incluant les mises à jour Sampling de tqdm."""
+    def progress_log_tail(self, limit=1_000_000):
+        """Tail brut destiné au statut, incluant les mises à jour Sampling de tqdm.
+
+        Les lignes Sampling peuvent repousser l'en-tête du segment courant hors
+        d'une petite fenêtre, ce qui ferait afficher 0 fichier traité pendant
+        toute une portion.
+        """
         path = self.snapshot().get('log')
         if not path:
             return ''
