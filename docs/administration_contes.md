@@ -112,6 +112,9 @@ en arrière-plan pour suivre le worker, récupérer les rapports et programmer
 l’arrêt demandé. Le résultat redevient visible en rouvrant l’application après
 la fin. Le bouton **Arrêter la tâche** reste l’action qui annule explicitement
 la tâche.
+Si l’application est rouverte pendant qu’un superviseur distant tourne encore,
+le panneau affiche **En cours en arrière-plan** et désactive **Reprendre** ; il
+actualise le résultat à la fin.
 Les écoutes sont arrêtées au lancement d'une génération pour libérer les WAV ;
 le passage du lecteur reste sélectionné.
 

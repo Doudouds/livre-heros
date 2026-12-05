@@ -519,6 +519,26 @@ class JobTests(unittest.TestCase):
                 expected['shutdown_when_idle']=True
                 self.assertEqual(start.call_args.kwargs,expected)
 
+    def test_snapshot_recognizes_remote_job_running_in_another_process(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as temp:
+            root=Path(temp)
+            jobs=AdminJobs(root)
+            current=dict(folder=str(root/'reports/admin/jobs/remote'),status='running',
+                         intent={'kind':'audio'},commands=[{'remote':{'request_id':'request'}}],command_index=0)
+            jobs.current=current
+            atomic_json(root/'reports/admin/last_job.json',current)
+            with patch('engine.audio_admin.batch_lock',side_effect=RuntimeError('locked')):
+                self.assertEqual(jobs.snapshot()['status'],'background')
+
+    def test_snapshot_refreshes_final_state_written_by_background_supervisor(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as temp:
+            root=Path(temp)
+            jobs=AdminJobs(root)
+            running=dict(folder=str(root/'reports/admin/jobs/remote'),status='running',intent={'kind':'audio'},commands=[])
+            jobs.current=running
+            atomic_json(root/'reports/admin/last_job.json',dict(running,status='failed',error='Worker refused audio'))
+            self.assertEqual(jobs.snapshot()['status'],'failed')
+
     def test_stop_terminates_its_owned_process_and_releases_the_job_lock(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as temp:
             root = Path(temp)

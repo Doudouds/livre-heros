@@ -16,7 +16,8 @@ from engine.story_import import StoryImports
 
 
 STATUS = {'ready':'Prêt', 'missing':'À générer', 'failed':'En échec', 'invalid':'À vérifier', 'running':'En cours'}
-JOB_STATUS = {'running':'En cours', 'succeeded':'Terminé', 'failed':'En échec', 'stopped':'Arrêté', 'interrupted':'Interrompu'}
+JOB_STATUS = {'running':'En cours', 'background':'En cours en arrière-plan', 'succeeded':'Terminé',
+              'failed':'En échec', 'stopped':'Arrêté', 'interrupted':'Interrompu'}
 EMOTIONS = dict(neutral='Neutre',joie='Joie',tristesse='Tristesse',colere='Colère',peur='Peur',
                 emerveillement='Émerveillement',tendresse='Tendresse',surprise='Surprise',
                 determination='Détermination',soulagement='Soulagement',
@@ -717,12 +718,13 @@ class AdminPanel:
             self.progress_bar.configure(value=progress['percent'])
             self.stage_text.set(progress.get('stage',''))
             stage_percent = progress.get('stage_percent')
-            if self.jobs.busy and stage_percent is not None:
+            active = self.jobs.busy or status == 'background'
+            if active and stage_percent is not None:
                 if self.subprogress_running:
                     self.stage_progress_bar.stop()
                     self.subprogress_running = False
                 self.stage_progress_bar.configure(mode='determinate',value=stage_percent)
-            elif self.jobs.busy and progress.get('stage'):
+            elif active and progress.get('stage'):
                 self.stage_progress_bar.configure(mode='indeterminate')
                 if not self.subprogress_running:
                     self.stage_progress_bar.start(15)
@@ -743,7 +745,7 @@ class AdminPanel:
             message += '\n'+state['error']
         self.job_text.set(message)
         self.job_label.configure(foreground='#b00020' if status in ('failed','interrupted') else self.owner.INK)
-        self.stop_button.configure(state='normal' if self.jobs.busy else 'disabled')
+        self.stop_button.configure(state='normal' if self.jobs.busy or status == 'background' else 'disabled')
         self.resume_button.configure(state='normal' if not self.jobs.busy and status in ('failed','stopped','interrupted') else 'disabled')
         if log != self.last_log:
             self.put(self.journal,log)

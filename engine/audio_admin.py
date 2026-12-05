@@ -323,11 +323,26 @@ class AdminJobs:
             index = self.current.get('command_index',0)
             return bool(0 <= index < len(commands) and commands[index].get('remote'))
 
+    @property
+    def background_active(self):
+        if self.busy or self.current.get('status') != 'running' or not self.remote_active:
+            return False
+        try:
+            with batch_lock(self.folder/'.jobs.lock'):
+                return False
+        except RuntimeError:
+            return True
+
     def snapshot(self):
         with self.lock:
+            if not self.busy and self.current.get('status') == 'running':
+                latest = read_optional(self.folder/'last_job.json')
+                current_folder = self.current.get('folder')
+                if current_folder and latest.get('folder') == current_folder and latest.get('status') != 'running':
+                    self.current = latest
             value = copy.deepcopy(self.current)
         if not self.busy and value.get('status') == 'running':
-            value['status'] = 'interrupted'
+            value['status'] = 'background' if self.background_active else 'interrupted'
         if value.get('status')=='succeeded' and value.get('intent',{}).get('kind')=='audio':
             errors = self.report_errors(value)
             if errors:
