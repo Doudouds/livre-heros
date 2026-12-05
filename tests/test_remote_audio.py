@@ -193,10 +193,10 @@ class RemoteAudioTests(unittest.TestCase):
             with patch.object(AdminJobs,'remote_config_path',new_callable=PropertyMock,return_value=config), \
                  patch.object(jobs,'start') as start:
                 jobs.start_audio('roi_grenouille',segment_id=row['plan']['segment_id'],regenerate=True,
-                                 spans=[2],emotion='joie',shutdown_after_success=True)
+                                 spans=[2],emotion='joie',shutdown_when_idle=True)
                 intent=start.call_args.args[1]
                 specs=start.call_args.args[2](ROOT/'reports/admin/fake-remote-job')
-            self.assertTrue(intent['shutdown_after_success'])
+            self.assertTrue(intent['shutdown_when_idle'])
             command=specs[0]['command']
             self.assertEqual(command[:3],[sys.executable,'-m','engine.remote_audio'])
             self.assertIn('--span',command)

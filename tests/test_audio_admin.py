@@ -397,11 +397,11 @@ class ImportTests(unittest.TestCase):
 
 
 class JobTests(unittest.TestCase):
-    def test_remote_shutdown_runs_only_after_successful_job(self):
+    def test_remote_shutdown_runs_when_audio_job_ends_with_success_or_failure(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as temp:
             root=Path(temp)
             jobs=AdminJobs(root)
-            intent={'kind':'audio','shutdown_after_success':True}
+            intent={'kind':'audio','shutdown_when_idle':True}
             with patch('engine.remote_audio.schedule_shutdown') as shutdown:
                 jobs.start('Génération',intent,lambda folder:[dict(
                     command=[sys.executable,'-c','pass'],remote={'config':'worker.json'})])
@@ -415,7 +415,7 @@ class JobTests(unittest.TestCase):
                     command=[sys.executable,'-c','raise SystemExit(2)'],remote={'config':'worker.json'})])
                 failed.thread.join(timeout=10)
                 self.assertEqual(failed.snapshot()['status'],'failed')
-                shutdown.assert_not_called()
+                shutdown.assert_called_once_with('worker.json')
 
     def test_audio_progress_counts_completed_files_across_modes(self):
         state = dict(status='running',command_index=0,intent={'kind':'audio'},commands=[
@@ -488,8 +488,10 @@ class JobTests(unittest.TestCase):
             atomic_json(root/'reports/admin/last_job.json',dict(status='stopped',intent=intent))
             jobs = AdminJobs(root)
             with patch.object(jobs,'start_audio') as start:
-                jobs.resume()
-                self.assertEqual(start.call_args.kwargs,{k:v for k,v in intent.items() if k!='kind'})
+                jobs.resume(shutdown_when_idle=True)
+                expected={k:v for k,v in intent.items() if k!='kind'}
+                expected['shutdown_when_idle']=True
+                self.assertEqual(start.call_args.kwargs,expected)
 
     def test_stop_terminates_its_owned_process_and_releases_the_job_lock(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as temp:
@@ -522,7 +524,7 @@ class AdminUITests(unittest.TestCase):
                 app.open_admin()
                 panel = app.admin_window
                 panel.window.withdraw()
-                self.assertFalse(panel.shutdown_after_success.get())
+                self.assertFalse(panel.shutdown_when_idle.get())
                 self.assertEqual(str(panel.shutdown_checkbutton['state']),'normal')
                 panel.book_combo.current(panel.book_ids.index('roi_grenouille'))
                 panel.refresh_rows()
@@ -532,11 +534,11 @@ class AdminUITests(unittest.TestCase):
                 selected = panel.tree.get_children()[6]
                 panel.tree.selection_set(selected); root.update()
                 with patch.object(panel.jobs,'start_audio') as start:
-                    panel.shutdown_after_success.set(True)
+                    panel.shutdown_when_idle.set(True)
                     panel.regenerate_button.invoke()
                     self.assertEqual(start.call_args.kwargs['segment_id'],selected)
                     self.assertTrue(start.call_args.kwargs['regenerate'])
-                    self.assertTrue(start.call_args.kwargs['shutdown_after_success'])
+                    self.assertTrue(start.call_args.kwargs['shutdown_when_idle'])
                     panel.portion_tree.selection_set('2'); root.update()
                     panel.regenerate_portions_button.invoke()
                     self.assertEqual(start.call_args.kwargs['spans'],[2])

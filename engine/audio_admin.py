@@ -358,7 +358,7 @@ class AdminJobs:
 
     def start_audio(self, book_id, automatic=False, segment_id=None, regenerate=False, both=False, first=False,
                     regeneration_id=None, spans=None, restore_take=None, emotion=None,
-                    shutdown_after_success=False):
+                    shutdown_when_idle=False):
         inventory = AudioInventory(self.root)
         if regenerate and not segment_id:
             raise ValueError('Sélectionner un audio pour demander une nouvelle prise.')
@@ -378,7 +378,7 @@ class AdminJobs:
         if restore_take and (regenerate or not selected or both or first or
                              not any(v['key']==restore_take and not v['current'] for v in inventory.takes(selected['plan']))):
             raise ValueError('Sélectionner une ancienne prise validée de ce segment.')
-        if shutdown_after_success and not self.remote_config_path.is_file():
+        if shutdown_when_idle and not self.remote_config_path.is_file():
             raise ValueError('L’extinction automatique nécessite un worker SSH configuré.')
         if not first and not inventory.preview_approved(book_id):
             first_ids = {values[0]['plan']['segment_id'] for values in rows.values()}
@@ -387,7 +387,7 @@ class AdminJobs:
         token = regeneration_id or uuid.uuid4().hex
         intent = dict(kind='audio',book_id=book_id,automatic=automatic,segment_id=segment_id,
                       regenerate=regenerate,both=both,first=first,regeneration_id=token,spans=spans,
-                      restore_take=restore_take,emotion=emotion,shutdown_after_success=bool(shutdown_after_success))
+                      restore_take=restore_take,emotion=emotion,shutdown_when_idle=bool(shutdown_when_idle))
         def specifications(folder):
             specs = []
             remote_config = None
@@ -499,15 +499,6 @@ class AdminJobs:
                         errors = self.report_errors(self.current)
                         if errors:
                             raise ValueError('\n'.join(errors))
-                        if self.current.get('intent',{}).get('shutdown_after_success'):
-                            remote = next((spec.get('remote') for spec in self.current.get('commands',[])
-                                           if spec.get('remote')),None)
-                            if not remote:
-                                raise ValueError('L’extinction automatique est indisponible pour cette tâche locale.')
-                            with Path(self.current['log']).open('a',encoding='utf-8') as log:
-                                log.write('\nGénération validée et rapports récupérés ; programmation de l’extinction du PC fixe…\n')
-                            from engine.remote_audio import schedule_shutdown
-                            schedule_shutdown(remote['config'])
                     if finish:
                         finish()
                     status = 'succeeded'
@@ -520,6 +511,26 @@ class AdminJobs:
                 self._save()
         finally:
             self.process = None
+            intent = self.current.get('intent',{})
+            if intent.get('kind') == 'audio' and intent.get('shutdown_when_idle',intent.get('shutdown_after_success',False)):
+                try:
+                    remote = next((spec.get('remote') for spec in self.current.get('commands',[])
+                                   if spec.get('remote')),None)
+                    if not remote:
+                        raise ValueError('L’extinction automatique est indisponible pour cette tâche locale.')
+                    with Path(self.current['log']).open('a',encoding='utf-8') as log:
+                        log.write('\nTâche terminée ; programmation de l’extinction du PC fixe…\n')
+                    from engine.remote_audio import schedule_shutdown
+                    schedule_shutdown(remote['config'])
+                except Exception as exc:
+                    with self.lock:
+                        self.current['shutdown_error'] = str(exc)
+                        self._save()
+                    try:
+                        with Path(self.current['log']).open('a',encoding='utf-8') as log:
+                            log.write(f'Impossible de programmer l’extinction : {exc}\n')
+                    except OSError:
+                        pass
             guard.__exit__(None,None,None)
 
     def stop(self):
@@ -556,10 +567,14 @@ class AdminJobs:
                 else:
                     os.killpg(process.pid,signal.SIGTERM)
 
-    def resume(self):
+    def resume(self, shutdown_when_idle=None):
         intent = self.snapshot().get('intent',{})
         if intent.get('kind') == 'audio':
-            return self.start_audio(**{key:value for key,value in intent.items() if key!='kind'})
+            options = {key:value for key,value in intent.items()
+                       if key not in ('kind','shutdown_after_success','shutdown_when_idle')}
+            saved_shutdown = intent.get('shutdown_when_idle',intent.get('shutdown_after_success',False))
+            options['shutdown_when_idle'] = bool(saved_shutdown if shutdown_when_idle is None else shutdown_when_idle)
+            return self.start_audio(**options)
         if intent.get('kind') == 'import':
             from engine.story_import import StoryImports
             return StoryImports(self.root).prepare(self,intent['draft'])
