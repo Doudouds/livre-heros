@@ -11,7 +11,7 @@ from audio.speech_verification import compare_transcript, IncompleteSpeech
 from audio.take_history import take_key
 from audio.tts_batch import atomic_json, file_hash, read_wave, receipt_path
 from audio.verification_evidence import validate_evidence
-from engine.audio_admin import AdminJobs
+from engine.audio_admin import AdminJobs, AudioInventory
 from engine.content import Content, ROOT
 from tests import test_audio_admin as fixtures
 from tests.test_audio_admin import SeedVoice
@@ -112,6 +112,48 @@ class HeadEvidenceTests(unittest.TestCase):
 
 
 class WindowsAndJobTests(unittest.TestCase):
+    def test_preview_finds_refused_subpassage_without_a_published_segment(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as folder:
+            root = Path(folder)
+            plan = fake_plan(root,paragraphs=[
+                'La princesse regarde la fontaine avant de parler. La grenouille écoute puis répond sans hésiter.'
+            ])
+            cache = root/'audio/experiments'/plan['book']/'cache'
+            voice = root/'chatterbox/Recording.wav'
+            write_test_wav(voice)
+
+            class Reject(Verifier):
+                def verify(self,expected,pcm,**options):
+                    return compare_transcript(expected,expected.rsplit(' ',1)[0])
+
+            run = runner(root,verifier=Reject(),attempts=1,cache_dir=cache,voice_sha=file_hash(voice))
+            self.assertEqual(run.run([plan]),1)
+            inventory = AudioInventory(root)
+            self.assertFalse(Path(plan['output_file']).exists())
+            with self.assertRaises(ValueError):
+                inventory.portion_file(plan,1)
+            latest = inventory.portion_attempt(plan,1)
+            self.assertIsNotNone(latest)
+            self.assertEqual(Content.read(latest.with_suffix('.json'))['text'],
+                             'La princesse regarde la fontaine avant de parler.')
+            latest.write_bytes(b'corrupted')
+            older = inventory.portion_attempt(plan,1)
+            self.assertIsNotNone(older)
+            self.assertNotEqual(older,latest)
+            self.assertEqual(Content.read(older.with_suffix('.json'))['text'],plan['text'])
+            self.assertFalse(Path(plan['output_file']).exists())
+
+    def test_audio_record_falls_back_to_the_requested_mode_after_another_job(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as folder:
+            root = Path(folder)
+            plan = fake_plan(root)
+            jobs = AdminJobs(root)
+            jobs.current = dict(intent=dict(kind='audio',book_id='another_book'))
+            record = dict(segment_id=plan['segment_id'],status='failed')
+            atomic_json(root/'reports'/plan['book']/'automatic/generation_status.json',dict(segments=[record]))
+            self.assertEqual(jobs.audio_record(plan['book'],True,plan['segment_id']),(record,{}))
+            self.assertEqual(jobs.audio_record(plan['book'],False,plan['segment_id']),({},{}))
+
     def test_long_component_uses_short_playback_copy_and_preserves_samples(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as folder:
             root=Path(folder);source=root/('a'*64)/'components'/('b'*64+'.wav')

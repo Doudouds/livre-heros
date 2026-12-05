@@ -12,7 +12,9 @@ import threading
 import time
 import uuid
 
-from audio.tts_batch import atomic_json, batch_lock, digest, file_hash, read_wave, receipt_matches, receipt_path
+from audio.pronunciation import pronunciation_identity
+from audio.tts_batch import (atomic_json, batch_lock, digest, file_hash, read_wave,
+                             receipt_matches, receipt_path, recovery_parts, split_linguistic)
 from audio.take_history import HISTORY_LIMIT, list_takes
 from audio.take_tones import effective_spans, receipt_tones
 from engine.content import Content, ROOT
@@ -246,17 +248,69 @@ class AudioInventory:
         cache = self.root/'audio/experiments'/plan['book']/'cache'
         return list_takes(cache,plan['output_file'],identity)[:HISTORY_LIMIT]
 
-    def portion_file(self, plan, number, attempt=None):
+    def portion_file(self, plan, number):
         proof = read_optional(receipt_path(plan['output_file']))
         if not receipt_matches(plan['output_file'],proof.get('identity')) or not 1 <= number <= len(proof.get('components',[])):
             raise ValueError('Ce segment ou cette portion n’est plus disponible.')
-        part = attempt if attempt is not None else proof['components'][number-1]
+        return self._checked_component(proof['components'][number-1])
+
+    def _checked_component(self, part):
         path = within(self.root,part.get('component',part.get('file','')))
         component = read_optional(receipt_path(path))
         if (file_hash(path)!=part['sha256'] or not component.get('verification',{}).get('passed') or
                 not receipt_matches(path,component.get('identity'))):
             raise ValueError('La portion a changé ou son reçu est absent.')
         return path
+
+    def portion_attempt(self, plan, number, recorded=None):
+        """Find an admin preview, including a rejected block from a first generation."""
+        if not 1 <= number <= len(plan['spans']):
+            return None
+        span = plan['spans'][number-1]
+        if recorded and recorded.get('text') == span['text']:
+            if recorded.get('component'):
+                try:
+                    return self._checked_component(recorded)
+                except (OSError,ValueError,KeyError):
+                    pass
+            span = recorded
+
+        cache = within(self.root,self.root/'audio/experiments'/plan['book']/'cache')
+        voice = file_hash(self.root/'chatterbox/Recording.wav')
+        rules = span.get('pronunciations',[])
+        pronunciation = pronunciation_identity(rules) if rules else None
+        candidates = []
+        for recipe_path in cache.glob('*/recipe.json'):
+            recipe = read_optional(recipe_path)
+            profile = recipe_path.parent.name
+            if (recipe.get('voice_sha256') != voice or recipe.get('palette_sha256') != plan['palette_sha256']
+                    or recipe.get('parameters') != span['parameters'] or recipe.get('pronunciation') != pronunciation
+                    or recipe.get('splitter') != 'linguistic-v1' or digest(recipe) != profile):
+                continue
+            chunks = split_linguistic(span['text'],recipe['max_chars'])
+            texts = set(chunks)
+            # Batch can try shorter sentences or clauses at two levels of recovery.
+            for _ in range(2):
+                chunks = [piece for chunk in chunks for piece in recovery_parts(chunk)]
+                texts.update(chunks)
+            for text in texts:
+                key = digest(dict(profile=profile,text=text))
+                for report_path in (recipe_path.parent/'rejected'/key).glob('attempt_*.json'):
+                    report = read_optional(report_path)
+                    if report.get('text') != text or not report.get('sha256'):
+                        continue
+                    try:
+                        wav = within(cache,report_path.with_suffix('.wav'))
+                        candidates.append((wav.stat().st_mtime_ns,wav,report['sha256']))
+                    except (OSError,ValueError):
+                        continue
+        for _,wav,sha256 in sorted(candidates,reverse=True):
+            try:
+                if file_hash(wav) == sha256:
+                    return wav
+            except OSError:
+                continue
+        return None
 
     def preview_approved(self, book_id):
         book = Content(self.root).books[book_id]
@@ -363,16 +417,20 @@ class AdminJobs:
     def audio_record(self, book_id, automatic, segment_id):
         job = self.snapshot()
         intent = job.get('intent',{})
-        if (intent.get('kind')!='audio' or intent.get('book_id')!=book_id or
-                (intent.get('segment_id') and intent['segment_id']!=segment_id)):
-            return {},{}
-        for spec in job.get('commands',[]):
-            if ('--automatic' in spec.get('command',[])) != automatic or not spec.get('report'):
-                continue
-            report = read_optional(within(self.root,spec['report']))
-            record = next((r for r in report.get('segments',[]) if r.get('segment_id')==segment_id),{})
-            return record,intent
-        return {},intent
+        if (intent.get('kind')=='audio' and intent.get('book_id')==book_id and
+                intent.get('segment_id') in (None,segment_id)):
+            for spec in job.get('commands',[]):
+                if ('--automatic' in spec.get('command',[])) != automatic or not spec.get('report'):
+                    continue
+                report = read_optional(within(self.root,spec['report']))
+                record = next((r for r in report.get('segments',[]) if r.get('segment_id')==segment_id),{})
+                if record or self.busy:
+                    return record,intent
+        report_dir = self.root/'reports'/book_id
+        if automatic:
+            report_dir /= 'automatic'
+        report = read_optional(report_dir/'generation_status.json')
+        return next((r for r in report.get('segments',[]) if r.get('segment_id')==segment_id),{}),{}
 
     def _save(self):
         atomic_json(self.folder/'last_job.json',self.current)

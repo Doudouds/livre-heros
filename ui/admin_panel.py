@@ -437,17 +437,20 @@ class AdminPanel:
             if not status and intent and n in selected:
                 status = 'queued' if self.jobs.busy else ('assembly_failed' if record.get('status')=='failed' else None)
             if status in ('generating','checking') and not self.jobs.busy:
-                status = 'failed' if self.jobs.snapshot().get('status')=='failed' else 'stopped'
+                status = 'failed' if intent and self.jobs.snapshot().get('status')=='failed' else 'stopped'
             if record.get('status')=='ready' and status:
                 status = 'ready'
             self.portion_tree.set(str(n),'number',('⌛ ' if status in ('generating','checking') else '⚠ ' if status in ('failed','assembly_failed') else '')+str(n))
-            self.portion_tree.set(str(n),'state',statuses.get(status,'En service'))
+            self.portion_tree.set(str(n),'state',statuses.get(status,'En service' if row['status']=='ready' else 'En attente'))
             self.portion_tree.item(str(n),tags=(status,) if status else ())
         highlighted = any(set(self.portion_tree.item(key,'tags')) & {'generating','checking','failed','assembly_failed'} for key in self.portion_tree.selection())
         ttk.Style().map('AdminPortions.Treeview',foreground=[('selected','#b00020' if highlighted else 'white')],
                         background=[('selected','#ffe4dc' if highlighted else '#4a6984')])
         if record.get('status')=='failed':
-            self.portion_status.set('⚠ Essai non publié ; version en service conservée. Le détail du refus est dans le journal et en bas du panneau.')
+            if row['status']=='ready':
+                self.portion_status.set('⚠ Essai non publié. La version en service reste disponible.')
+            else:
+                self.portion_status.set('⚠ Essai refusé. Sélectionner la portion en échec pour écouter son extrait du cache.')
             self.portion_label.configure(foreground='#b00020')
         elif self.jobs.busy and intent:
             self.portion_status.set('⌛ Contrôle du segment complet…' if record.get('stage')=='verification' else '⌛ Production en cours. La version en service reste conservée.')
@@ -472,12 +475,8 @@ class AdminPanel:
         self.listen_portion_button.configure(state='normal' if valid and not busy and len(portions)==1 else 'disabled')
         self.regenerate_portions_button.configure(state='normal' if valid and not busy and portions else 'disabled')
         self.tone_combo.configure(state='readonly' if valid and not busy and portions else 'disabled')
-        record,intent = self.jobs.audio_record(book,row['automatic'],row['plan']['segment_id']) if row else ({},{})
-        selected_number = int(portions[0]) if len(portions)==1 else None
-        attempt = record.get('spans',[])
-        can_preview = (selected_number and selected_number<=len(attempt) and attempt[selected_number-1].get('component') and
-                       (not intent.get('spans') or selected_number in intent['spans']))
-        self.listen_attempt_button.configure(state='normal' if can_preview and not busy else 'disabled')
+        can_preview = not busy and row and len(portions)==1 and self.selected_attempt(row,int(portions[0]))
+        self.listen_attempt_button.configure(state='normal' if can_preview else 'disabled')
         take = self.selected_take()
         self.listen_take_button.configure(state='normal' if take and not busy else 'disabled')
         self.restore_button.configure(state='normal' if take and not take['current'] and valid and not busy else 'disabled')
@@ -520,15 +519,27 @@ class AdminPanel:
         if not self.audio.play(path.stem,str(path)):
             raise ValueError('Impossible de lire cet extrait. '+(self.audio.last_error or 'Le fichier est indisponible.'))
 
+    def selected_attempt(self, row, number):
+        plan = row['plan']
+        record,intent = self.jobs.audio_record(plan['book'],row['automatic'],plan['segment_id'])
+        if intent.get('spans') and number not in intent['spans']:
+            return None
+        spans = record.get('spans',[])
+        attempt = spans[number-1] if number <= len(spans) else {}
+        if row['status']=='ready' and not attempt.get('component') and attempt.get('status')!='failed':
+            return None
+        return self.inventory.portion_attempt(plan,number,attempt)
+
     def listen_attempt(self):
         row = self.selected()
         selected = self.portion_tree.selection()
         if row and len(selected)==1:
             try:
-                number = int(selected[0])
-                record,_ = self.jobs.audio_record(self.selected_book(),row['automatic'],row['plan']['segment_id'])
-                self.play_path(self.inventory.portion_file(row['plan'],number,record['spans'][number-1]))
-            except (OSError,ValueError,KeyError,IndexError) as exc:
+                path = self.selected_attempt(row,int(selected[0]))
+                if path is None:
+                    raise ValueError('Aucun extrait disponible pour cette portion.')
+                self.play_path(path)
+            except (OSError,ValueError,KeyError) as exc:
                 messagebox.showerror('Dernier essai',str(exc),parent=self.window)
 
     def listen_take(self):
