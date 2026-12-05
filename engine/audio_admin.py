@@ -1,5 +1,7 @@
 """Catalogue et tâches du panneau PC, sans charger les modèles de voix."""
 import copy
+from dataclasses import dataclass
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -11,14 +13,16 @@ import sys
 import threading
 import time
 import uuid
+import wave
 
 from audio.pronunciation import pronunciation_identity
-from audio.tts_batch import (atomic_json, batch_lock, digest, file_hash, read_wave,
+from audio.tts_batch import (atomic_json, atomic_wave, batch_lock, digest, file_hash, read_wave,
                              receipt_matches, receipt_path, recovery_parts, split_linguistic)
 from audio.take_history import HISTORY_LIMIT, list_takes
 from audio.take_tones import effective_spans, receipt_tones
 from engine.content import Content, ROOT
 from engine.task_log import read_task_log_tail
+from tools.generate_faithful_audio import assemble
 from tools.generate_story_audio import parser, plans_for_book
 
 
@@ -116,6 +120,14 @@ def audio_job_progress(state, log):
     percent = min(99,(completed*100)//total) if status=='running' else min(100,(completed*100)//total)
     return dict(percent=percent,completed=min(completed,total),total=total,current=current,
                 stage=stage,stage_percent=sampling)
+
+
+@dataclass(frozen=True)
+class PortionPreview:
+    paths: tuple[Path, ...]
+    text: str
+    complete: bool = True
+    pause_ms: int = 0
 
 
 class AudioInventory:
@@ -270,7 +282,7 @@ class AudioInventory:
         if recorded and recorded.get('text') == span['text']:
             if recorded.get('component'):
                 try:
-                    return self._checked_component(recorded)
+                    return PortionPreview((self._checked_component(recorded),),span['text'])
                 except (OSError,ValueError,KeyError):
                     pass
             span = recorded
@@ -279,8 +291,13 @@ class AudioInventory:
         voice = file_hash(self.root/'chatterbox/Recording.wav')
         rules = span.get('pronunciations',[])
         pronunciation = pronunciation_identity(rules) if rules else None
-        candidates = []
+        complete = []
+        excerpts = []
         for recipe_path in cache.glob('*/recipe.json'):
+            try:
+                within(cache,recipe_path)
+            except (OSError,ValueError):
+                continue
             recipe = read_optional(recipe_path)
             profile = recipe_path.parent.name
             if (recipe.get('voice_sha256') != voice or recipe.get('palette_sha256') != plan['palette_sha256']
@@ -288,29 +305,66 @@ class AudioInventory:
                     or recipe.get('splitter') != 'linguistic-v1' or digest(recipe) != profile):
                 continue
             chunks = split_linguistic(span['text'],recipe['max_chars'])
-            texts = set(chunks)
-            # Batch can try shorter sentences or clauses at two levels of recovery.
-            for _ in range(2):
-                chunks = [piece for chunk in chunks for piece in recovery_parts(chunk)]
-                texts.update(chunks)
-            for text in texts:
-                key = digest(dict(profile=profile,text=text))
-                for report_path in (recipe_path.parent/'rejected'/key).glob('attempt_*.json'):
-                    report = read_optional(report_path)
-                    if report.get('text') != text or not report.get('sha256'):
-                        continue
-                    try:
-                        wav = within(cache,report_path.with_suffix('.wav'))
-                        candidates.append((wav.stat().st_mtime_ns,wav,report['sha256']))
-                    except (OSError,ValueError):
-                        continue
-        for _,wav,sha256 in sorted(candidates,reverse=True):
-            try:
-                if file_hash(wav) == sha256:
-                    return wav
-            except OSError:
+            blocks = [self._preview_block(recipe_path.parent,text,excerpts) for text in chunks]
+            if all(blocks):
+                paths = tuple(path for block in blocks for path in block)
+                complete.append(PortionPreview(paths,span['text'],pause_ms=recipe['pause_ms']))
+        return max(complete or excerpts,key=lambda preview:max(path.stat().st_mtime_ns for path in preview.paths),
+                   default=None)
+
+    def _preview_block(self, profile, text, excerpts, depth=0):
+        key = digest(dict(profile=profile.name,text=text))
+        try:
+            accepted = within(profile,profile/'chunks'/(key+'.wav'))
+            receipt = read_optional(receipt_path(accepted))
+            if (receipt.get('text')==text and (receipt.get('verification') or {}).get('passed') is True
+                    and receipt_matches(accepted,key)):
+                return (accepted,)
+        except (OSError,ValueError):
+            pass
+
+        rejected = []
+        for report_path in (profile/'rejected'/key).glob('attempt_*.json'):
+            report = read_optional(report_path)
+            if report.get('text') != text or not report.get('sha256'):
                 continue
-        return None
+            try:
+                path = within(profile,report_path.with_suffix('.wav'))
+                rejected.append((path.stat().st_mtime_ns,path,report['sha256']))
+            except (OSError,ValueError):
+                continue
+        for _,path,checksum in sorted(rejected,reverse=True):
+            try:
+                if file_hash(path)==checksum:
+                    read_wave(path)
+                    excerpts.append(PortionPreview((path,),text,complete=False))
+                    return (path,)
+            except (OSError,ValueError,EOFError,wave.Error):
+                continue
+
+        # Le générateur tente jusqu'à deux niveaux de découpage de secours.
+        pieces = recovery_parts(text) if depth < 2 else [text]
+        if len(pieces)>1:
+            blocks = [self._preview_block(profile,piece,excerpts,depth+1) for piece in pieces]
+            if all(blocks):
+                return tuple(path for block in blocks for path in block)
+        return ()
+
+    def portion_preview_file(self, preview):
+        if len(preview.paths)==1:
+            return preview.paths[0]
+        pcm = assemble([read_wave(path) for path in preview.paths],0,preview.pause_ms)
+        key = sha256(pcm.frames).hexdigest()[:24]
+        folder = self.root/'tmp/audio_playback'
+        target = folder/f'portion-{pcm.sample_rate}-{key}.wav'
+        with batch_lock(folder/'.admin-portion.lock'):
+            try:
+                if read_wave(target)==pcm:
+                    return target
+            except (OSError,ValueError,EOFError,wave.Error):
+                pass
+            atomic_wave(target,pcm)
+        return target
 
     def preview_approved(self, book_id):
         book = Content(self.root).books[book_id]

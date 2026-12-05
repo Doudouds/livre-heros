@@ -132,15 +132,42 @@ class WindowsAndJobTests(unittest.TestCase):
             self.assertFalse(Path(plan['output_file']).exists())
             with self.assertRaises(ValueError):
                 inventory.portion_file(plan,1)
-            latest = inventory.portion_attempt(plan,1)
-            self.assertIsNotNone(latest)
-            self.assertEqual(Content.read(latest.with_suffix('.json'))['text'],
-                             'La princesse regarde la fontaine avant de parler.')
-            latest.write_bytes(b'corrupted')
-            older = inventory.portion_attempt(plan,1)
-            self.assertIsNotNone(older)
-            self.assertNotEqual(older,latest)
-            self.assertEqual(Content.read(older.with_suffix('.json'))['text'],plan['text'])
+            complete = inventory.portion_attempt(plan,1)
+            self.assertTrue(complete.complete)
+            self.assertEqual(complete.text,plan['text'])
+            complete.paths[0].write_bytes(b'corrupted')
+            excerpt = inventory.portion_attempt(plan,1)
+            self.assertFalse(excerpt.complete)
+            self.assertEqual(excerpt.text,'La princesse regarde la fontaine avant de parler.')
+            self.assertFalse(Path(plan['output_file']).exists())
+
+    def test_preview_assembles_verified_and_refused_blocks_in_text_order(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as folder:
+            root = Path(folder)
+            first = 'La princesse regarde la fontaine avant de parler.'
+            last = 'La grenouille écoute puis répond sans hésiter.'
+            plan = fake_plan(root,paragraphs=[first+' '+last])
+            plan['chunk_chars'] = 80
+            cache = root/'audio/experiments'/plan['book']/'cache'
+            voice = root/'chatterbox/Recording.wav'
+            write_test_wav(voice)
+
+            class RejectLast(Verifier):
+                def verify(self,expected,pcm,**options):
+                    return compare_transcript(expected,expected if expected==first else expected.rsplit(' ',1)[0])
+
+            run = runner(root,fake=SeedVoice(),verifier=RejectLast(),attempts=1,cache_dir=cache,voice_sha=file_hash(voice))
+            self.assertEqual(run.run([plan]),1)
+            inventory = AudioInventory(root)
+            preview = inventory.portion_attempt(plan,1)
+            self.assertTrue(preview.complete)
+            self.assertEqual(preview.text,plan['text'])
+            accepted,rejected = preview.paths
+            self.assertEqual(Content.read(receipt_path(accepted))['text'],first)
+            self.assertEqual(Content.read(rejected.with_suffix('.json'))['text'],last)
+            pcm = read_wave(inventory.portion_preview_file(preview))
+            pause = b'\0\0' * (pcm.sample_rate * plan['pause_ms']//1000)
+            self.assertEqual(pcm.frames,read_wave(accepted).frames + pause + read_wave(rejected).frames)
             self.assertFalse(Path(plan['output_file']).exists())
 
     def test_audio_record_falls_back_to_the_requested_mode_after_another_job(self):

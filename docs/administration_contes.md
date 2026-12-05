@@ -60,10 +60,12 @@ qu'elles attendent, sont conservées ou passent les contrôles. En cas d'erreur,
 le panneau affiche **⚠**, le motif du refus et le maintien de la version en
 service. Pour écouter une première génération refusée, sélectionner son segment
 puis la portion en échec dans **Portions à reprendre**. **Écouter le dernier
-essai** lit le dernier extrait intact disponible dans le cache, y compris si
-le refus ne concerne qu'une phrase de la portion. Les extraits d'un calcul sur
-le PC fixe sont disponibles après leur rapatriement. Cette écoute ne valide ni
-ne publie l'essai. **Écouter en service** lit toujours la version publiée.
+essai** assemble dans l'ordre les blocs conservés dans le cache quand ils
+couvrent toute la portion, y compris le bloc refusé. Si la couverture est
+incomplète, **Écouter l’extrait disponible** lit le bloc conservé et affiche
+le texte attendu pour cet extrait. Les prises du PC fixe sont disponibles
+après leur rapatriement. Cette écoute ne valide ni ne publie l'essai.
+**Écouter en service** lit toujours la version publiée.
 Les longs chemins de cache sont copiés dans un chemin de lecture court pour
 le lecteur Windows ; leurs échantillons et leurs reçus restent intacts.
 

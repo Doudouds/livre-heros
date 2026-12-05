@@ -450,7 +450,7 @@ class AdminPanel:
             if row['status']=='ready':
                 self.portion_status.set('⚠ Essai non publié. La version en service reste disponible.')
             else:
-                self.portion_status.set('⚠ Essai refusé. Sélectionner la portion en échec pour écouter son extrait du cache.')
+                self.portion_status.set('⚠ Essai refusé. Sélectionner la portion en échec pour écouter les prises du cache.')
             self.portion_label.configure(foreground='#b00020')
         elif self.jobs.busy and intent:
             self.portion_status.set('⌛ Contrôle du segment complet…' if record.get('stage')=='verification' else '⌛ Production en cours. La version en service reste conservée.')
@@ -475,8 +475,10 @@ class AdminPanel:
         self.listen_portion_button.configure(state='normal' if valid and not busy and len(portions)==1 else 'disabled')
         self.regenerate_portions_button.configure(state='normal' if valid and not busy and portions else 'disabled')
         self.tone_combo.configure(state='readonly' if valid and not busy and portions else 'disabled')
-        can_preview = not busy and row and len(portions)==1 and self.selected_attempt(row,int(portions[0]))
-        self.listen_attempt_button.configure(state='normal' if can_preview else 'disabled')
+        preview = self.selected_attempt(row,int(portions[0])) if not busy and row and len(portions)==1 else None
+        self.listen_attempt_button.configure(state='normal' if preview else 'disabled',
+                                             text='Écouter l’extrait disponible' if preview and not preview.complete
+                                             else 'Écouter le dernier essai')
         take = self.selected_take()
         self.listen_take_button.configure(state='normal' if take and not busy else 'disabled')
         self.restore_button.configure(state='normal' if take and not take['current'] and valid and not busy else 'disabled')
@@ -535,11 +537,15 @@ class AdminPanel:
         selected = self.portion_tree.selection()
         if row and len(selected)==1:
             try:
-                path = self.selected_attempt(row,int(selected[0]))
-                if path is None:
+                number = int(selected[0])
+                preview = self.selected_attempt(row,number)
+                if preview is None:
                     raise ValueError('Aucun extrait disponible pour cette portion.')
-                self.play_path(path)
-            except (OSError,ValueError,KeyError) as exc:
+                self.play_path(self.inventory.portion_preview_file(preview))
+                if not preview.complete:
+                    text = row['plan']['spans'][number-1]['text']
+                    self.put(self.portion_text,f'Texte attendu pour l’extrait disponible\n{preview.text}\n\nTexte de la portion\n{text}')
+            except (OSError,ValueError,KeyError,RuntimeError) as exc:
                 messagebox.showerror('Dernier essai',str(exc),parent=self.window)
 
     def listen_take(self):
