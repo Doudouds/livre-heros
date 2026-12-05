@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, PropertyMock
 
 from audio.speech_verification import compare_transcript
 from audio.tts_batch import atomic_json, atomic_wave, file_hash, PCM, read_wave, receipt_path
@@ -496,6 +496,16 @@ class JobTests(unittest.TestCase):
             other.thread.join(timeout=10)
             self.assertEqual(other.snapshot()['status'],'succeeded')
 
+    def test_job_supervisor_thread_is_not_daemonized(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as temp:
+            jobs=AdminJobs(Path(temp))
+            jobs.start('Génération',{'kind':'audio'},lambda folder:[dict(
+                command=[sys.executable,'-c','import time; time.sleep(.1)'],
+                remote={'config':'worker.json'})])
+            self.assertFalse(jobs.thread.daemon)
+            jobs.thread.join(timeout=5)
+            self.assertFalse(jobs.busy)
+
     def test_resume_retains_the_exact_variant_mode_and_request_token(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as temp:
             root = Path(temp)
@@ -529,6 +539,33 @@ class JobTests(unittest.TestCase):
 
 
 class AdminUITests(unittest.TestCase):
+    def test_quitting_during_remote_generation_does_not_cancel_it(self):
+        import tkinter as tk
+        from tkinter import messagebox
+        from ui.pc_ui import PcUI
+        root=tk.Tk(); root.withdraw()
+        app=None
+        try:
+            with patch.dict('sys.modules',{'torch':None,'chatterbox':None}):
+                app=PcUI(root,Content())
+                app.open_admin()
+                app.admin_jobs.current=dict(commands=[{'remote':{'target':'worker'}}],command_index=0)
+                with (
+                    patch.object(type(app.admin_jobs),'busy',new_callable=PropertyMock,return_value=True),
+                    patch.object(type(app.admin_jobs),'remote_active',new_callable=PropertyMock,return_value=True),
+                    patch.object(app.admin_jobs,'stop') as stop,
+                    patch.object(messagebox,'askyesno',return_value=True),
+                    patch.object(root,'destroy') as destroy,
+                ):
+                    app.close()
+                    stop.assert_not_called()
+                    destroy.assert_called_once_with()
+        finally:
+            if app is not None:
+                app.audio.stop()
+            if root.winfo_exists():
+                root.destroy()
+
     def test_panel_opens_without_tts_displays_two_modes_and_routes_exact_selection(self):
         import tkinter as tk
         from ui.pc_ui import PcUI

@@ -106,9 +106,14 @@ n'abaisse aucun seuil pour obtenir une prise.
 et ses enfants. **Reprendre** relance la dernière demande enregistrée. Son
 identifiant stable évite de régénérer à nouveau un fichier déjà livré juste
 avant une interruption. Les portions terminées sont réutilisées. Fermer le
-panneau seul laisse la tâche continuer ; quitter l'application demande si
-l'on souhaite l'interrompre. Les écoutes sont arrêtées au lancement d'une
-génération pour libérer les WAV ; le passage du lecteur reste sélectionné.
+panneau seul laisse la tâche continuer. Si le calcul est envoyé au PC fixe,
+quitter aussi l'application ne l'interrompt pas : le superviseur local reste
+en arrière-plan pour suivre le worker, récupérer les rapports et programmer
+l’arrêt demandé. Le résultat redevient visible en rouvrant l’application après
+la fin. Le bouton **Arrêter la tâche** reste l’action qui annule explicitement
+la tâche.
+Les écoutes sont arrêtées au lancement d'une génération pour libérer les WAV ;
+le passage du lecteur reste sélectionné.
 
 La case **Éteindre le PC fixe quand plus rien n’est en cours** est disponible
 lorsque le worker SSH est configuré et reste décochée par défaut. Elle

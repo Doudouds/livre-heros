@@ -572,9 +572,16 @@ class PcUI:
 
     def close(self):
         if getattr(self,'admin_jobs',None) is not None and self.admin_jobs.busy:
-            if not messagebox.askyesno('Tâche en cours','Quitter et interrompre la tâche ? Les prises validées et les brouillons seront conservés.',parent=self.root):
-                return
-            self.admin_jobs.stop()
+            if self.admin_jobs.remote_active:
+                if not messagebox.askyesno(
+                        'Génération sur le PC fixe',
+                        'Quitter l’application ? La génération continuera en arrière-plan sur le PC fixe. '
+                        'Rouvrez l’application après la fin pour consulter le résultat.',parent=self.root):
+                    return
+            else:
+                if not messagebox.askyesno('Tâche en cours','Quitter et interrompre la tâche ? Les prises validées et les brouillons seront conservés.',parent=self.root):
+                    return
+                self.admin_jobs.stop()
         if getattr(self,'admin_window',None) is not None:
             self.admin_window.close()
         if self.audio_poll is not None:

@@ -316,6 +316,13 @@ class AdminJobs:
     def busy(self):
         return bool(self.thread and self.thread.is_alive())
 
+    @property
+    def remote_active(self):
+        with self.lock:
+            commands = self.current.get('commands',[])
+            index = self.current.get('command_index',0)
+            return bool(0 <= index < len(commands) and commands[index].get('remote'))
+
     def snapshot(self):
         with self.lock:
             value = copy.deepcopy(self.current)
@@ -456,7 +463,9 @@ class AdminJobs:
                             commands=specs,command_index=0,log=str(folder/'journal.log'),error='')
         try:
             self._save()
-            self.thread = threading.Thread(target=self._run,args=(guard,finish),daemon=True,name='story-admin-job')
+            # Keep the process alive after the Tk window closes so a remote job
+            # can finish, transfer its reports, and schedule its requested shutdown.
+            self.thread = threading.Thread(target=self._run,args=(guard,finish),daemon=False,name='story-admin-job')
             self.thread.start()
         except Exception:
             guard.__exit__(*sys.exc_info())
