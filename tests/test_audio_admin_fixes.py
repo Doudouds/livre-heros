@@ -219,6 +219,48 @@ class WindowsAndJobTests(unittest.TestCase):
 
 
 class PortionUITests(unittest.TestCase):
+    def test_stop_listening_follows_admin_playback(self):
+        import tkinter as tk
+        from ui.pc_ui import PcUI
+        root = tk.Tk()
+        root.withdraw()
+        app = None
+        try:
+            app = PcUI(root,Content())
+            app.open_admin()
+            panel = app.admin_window
+            panel.window.withdraw()
+            stop = panel.stop_listen_button
+            self.assertTrue(stop.instate(['disabled']))
+            backend = FakeWindowsWave()
+            panel.audio.native_backend = backend
+            with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as folder:
+                path = Path(folder)/'preview.wav'
+                write_test_wav(path)
+                row = dict(plan=dict(segment_id=path.stem,output_file=str(path)))
+                with patch.object(panel,'selected',return_value=row):
+                    panel.listen()
+                self.assertTrue(stop.instate(['!disabled']))
+                stop.invoke()
+                self.assertTrue(stop.instate(['disabled']))
+                self.assertEqual(backend.current_mode,'stopped')
+
+                panel.play_path(path)
+                self.assertTrue(stop.instate(['!disabled']))
+                backend.current_mode = 'stopped'
+                panel.update_buttons()
+                self.assertTrue(stop.instate(['disabled']))
+
+                panel.play_path(path)
+                with self.assertRaises(ValueError):
+                    panel.play_path(path.with_name('missing.wav'))
+                self.assertTrue(stop.instate(['disabled']))
+        finally:
+            if app:
+                app.close()
+            elif root.winfo_exists():
+                root.destroy()
+
     def test_import_actions_stay_inside_admin_window_at_minimum_size(self):
         import tkinter as tk
         from ui.pc_ui import PcUI

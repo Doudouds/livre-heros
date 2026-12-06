@@ -139,7 +139,9 @@ class AdminPanel:
         actions.pack(fill='x',pady=(8,0))
         self.listen_button = ttk.Button(actions,text='Écouter',command=self.listen,style='Audio.TButton')
         self.listen_button.pack(side='left')
-        ttk.Button(actions,text='Arrêter l’écoute',command=self.audio.stop,style='Audio.TButton').pack(side='left',padx=5)
+        self.stop_listen_button = ttk.Button(actions,text='Arrêter l’écoute',command=self.stop_listening,
+                                             state='disabled',style='Audio.TButton')
+        self.stop_listen_button.pack(side='left',padx=5)
         self.generate_button = ttk.Button(actions,text='Générer ce morceau',command=self.generate_selected,style='Audio.TButton')
         self.generate_button.pack(side='left')
         self.regenerate_button = ttk.Button(right,text='Refaire tout le segment',command=self.regenerate_selected,style='Audio.TButton')
@@ -464,6 +466,7 @@ class AdminPanel:
         return self.take_rows.get(selected[0]) if selected else None
 
     def update_buttons(self):
+        self.update_listen_stop()
         busy = self.jobs.busy
         row = self.selected()
         book = self.selected_book()
@@ -493,8 +496,15 @@ class AdminPanel:
         request = read_optional(self.imports.draft(self.draft_id)/'request.json') if self.draft_id else {}
         self.publish_button.configure(state='normal' if not busy and request.get('status')=='prepared' else 'disabled')
 
-    def _stop_players(self):
+    def update_listen_stop(self):
+        self.stop_listen_button.configure(state='normal' if self.audio.state=='playing' else 'disabled')
+
+    def stop_listening(self):
         self.audio.stop()
+        self.update_listen_stop()
+
+    def _stop_players(self):
+        self.stop_listening()
         if self.owner.audio.state != 'unavailable':
             self.owner.admin_stopped_audio = True
             self.owner.audio.stop()
@@ -504,7 +514,9 @@ class AdminPanel:
         row = self.selected()
         if row:
             self.audio.audio_root = Path(row['plan']['output_file']).parent
-            if not self.audio.play(row['plan']['segment_id'],row['plan']['output_file']):
+            played = self.audio.play(row['plan']['segment_id'],row['plan']['output_file'])
+            self.update_listen_stop()
+            if not played:
                 messagebox.showerror('Écoute',self.audio.last_error or 'Audio indisponible.',parent=self.window)
 
     def listen_portion(self):
@@ -518,7 +530,9 @@ class AdminPanel:
 
     def play_path(self, path):
         self.audio.audio_root = path.parent
-        if not self.audio.play(path.stem,str(path)):
+        played = self.audio.play(path.stem,str(path))
+        self.update_listen_stop()
+        if not played:
             raise ValueError('Impossible de lire cet extrait. '+(self.audio.last_error or 'Le fichier est indisponible.'))
 
     def selected_attempt(self, row, number):
