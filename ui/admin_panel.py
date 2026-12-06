@@ -786,7 +786,7 @@ class AdminPanel:
             self.last_finished = state.get('finished')
             self.refresh_all()
             self.show_draft_preview()
-        elif self.jobs.busy and time.monotonic()-self.last_refresh>2:
+        elif (self.jobs.busy or status=='background') and time.monotonic()-self.last_refresh>2:
             self.last_refresh = time.monotonic()
             self.refresh_rows()
         self.update_buttons()

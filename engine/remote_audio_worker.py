@@ -3,11 +3,45 @@ import argparse
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import signal
 import subprocess
 import sys
 import tarfile
 import time
+
+
+def export_ready_audio(root, book, report_path, segment_id, stream):
+    from audio.tts_batch import file_hash, receipt_matches, receipt_path
+
+    root = Path(root).resolve()
+    report = (root/report_path).resolve()
+    if not report.is_relative_to(root/'reports'):
+        raise ValueError('Rapport audio hors du dossier des rapports.')
+    state = json.loads(report.read_text(encoding='utf-8'))
+    record = next((r for r in state['segments'] if r['segment_id']==segment_id and r['status']=='ready'),None)
+    if not record:
+        raise ValueError('Ce segment distant n’est pas encore prêt.')
+    target = Path(record['output_file']).resolve()
+    if not target.is_relative_to(root) or target.name != segment_id+'.wav':
+        raise ValueError('Chemin du WAV distant inattendu.')
+    proof_path = receipt_path(target)
+    proof = json.loads(proof_path.read_text(encoding='utf-8'))
+    check = proof['verification']
+    if (proof['segment_id']!=segment_id or proof['sha256']!=record['sha256'] or check.get('passed') is not True
+            or check.get('final_review_required') is not True or check.get('review_verifier')!='Whisper Medium'
+            or not receipt_matches(target,proof['identity'])):
+        raise ValueError('WAV distant incompatible avec son reçu de validation.')
+    files = [target,proof_path]
+    cache = (root/'audio/experiments'/book/'cache').resolve()
+    for part in proof['components']:
+        component = Path(part['file']).resolve()
+        if not component.is_relative_to(cache) or file_hash(component)!=part['sha256']:
+            raise ValueError('Composant distant absent ou incompatible.')
+        files.extend((component,receipt_path(component),component.parent.parent/'recipe.json'))
+    with tarfile.open(fileobj=stream,mode='w|gz') as archive:
+        for path in dict.fromkeys(files):
+            archive.add(path,arcname=path.relative_to(root).as_posix(),recursive=False)
 
 
 def safe_extract(archive_path, root):
@@ -136,8 +170,8 @@ def run(root, request_id, book, source_archive, report_path, generator_args):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description=__doc__)
-    if not argv or argv[0] not in ('run','cancel','ack'):
-        parser.error('indiquer run, cancel ou ack')
+    if not argv or argv[0] not in ('run','cancel','ack','export'):
+        parser.error('indiquer run, cancel, ack ou export')
     action=argv.pop(0)
     if action == 'run':
         if '--' in argv:
@@ -152,6 +186,7 @@ def main(argv=None):
     parser.add_argument('--book', default='')
     parser.add_argument('--source-archive', default='')
     parser.add_argument('--report-path', default='')
+    parser.add_argument('--segment-id', default='')
     args = parser.parse_args(options)
     try:
         if action == 'cancel':
@@ -160,6 +195,11 @@ def main(argv=None):
             if not args.book:
                 raise ValueError('Le nom du conte est requis pour accuser réception.')
             return acknowledge(args.root,args.book)
+        if action == 'export':
+            if not all(re.fullmatch(r'[a-zA-Z0-9_-]+',v) for v in (args.book,args.segment_id)):
+                raise ValueError('Conte ou segment distant invalide.')
+            export_ready_audio(args.root,args.book,args.report_path,args.segment_id,sys.stdout.buffer)
+            return 0
         return run(args.root,args.request_id,args.book,args.source_archive,args.report_path,generator_args)
     except Exception as exc:
         print(f'Worker audio : {exc}', file=sys.stderr, flush=True)

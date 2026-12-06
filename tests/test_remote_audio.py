@@ -1,16 +1,18 @@
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import tarfile
-from unittest.mock import patch, PropertyMock
+from unittest.mock import MagicMock, patch, PropertyMock
 from types import SimpleNamespace
 
 from engine.remote_audio import (create_source_archive, load_config, run_remote, safe_extract, schedule_shutdown,
-                                 localize_result_paths, localize_receipt_identities)
-from audio.tts_batch import atomic_json, atomic_wave, digest, file_hash, receipt_path, PCM
+                                 install_ready_audio, localize_result_paths, localize_receipt_identities)
+from audio.tts_batch import atomic_json, atomic_wave, digest, file_hash, receipt_path, write_receipt, PCM
 from engine.remote_audio_worker import changed_files
 import engine.remote_audio_worker as worker
 from engine.audio_admin import AdminJobs, AudioInventory
@@ -18,6 +20,97 @@ from engine.content import ROOT
 
 
 class RemoteAudioTests(unittest.TestCase):
+    def ready_audio(self, root, receipt_root=None):
+        book = root/'audio/experiments/book'
+        target = book/'files/segment.wav'
+        component = book/'cache/profile/components/part.wav'
+        recipe = component.parent.parent/'recipe.json'
+        voice = root/'chatterbox/Recording.wav'
+        pcm = PCM(8000,b'\0\0'*8000)
+        for path in (target,component,voice):
+            atomic_wave(path,pcm)
+        atomic_json(recipe,dict(palette_sha256='palette',model='test',environment={},torch_threads=4))
+        write_receipt(component,'component',pcm,verification=dict(passed=True))
+        part = str(component) if receipt_root is None else receipt_root+'/'+component.relative_to(root).as_posix()
+        write_receipt(target,'segment',pcm,segment_id='segment',text='Une phrase correcte.',voice_sha256=file_hash(voice),
+                      verification=dict(passed=True,final_review_required=True,review_verifier='Whisper Medium'),
+                      components=[dict(file=part,sha256=file_hash(component))])
+        return target,component,recipe
+
+    def test_worker_exports_only_a_ready_audio_and_its_proofs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            target,component,recipe = self.ready_audio(root)
+            report = root/'reports/book/generation_status.json'
+            record = dict(segment_id='segment',status='generating',output_file=str(target),sha256=file_hash(target))
+            atomic_json(report,dict(segments=[record]))
+            with self.assertRaisesRegex(ValueError,'pas encore prêt'):
+                worker.export_ready_audio(root,'book',str(report),'segment',io.BytesIO())
+            record['status'] = 'ready'
+            atomic_json(report,dict(segments=[record]))
+            stream = io.BytesIO()
+            worker.export_ready_audio(root,'book',str(report),'segment',stream)
+            stream.seek(0)
+            with tarfile.open(fileobj=stream,mode='r:gz') as archive:
+                expected = (target,receipt_path(target),component,receipt_path(component),recipe)
+                self.assertEqual(set(archive.getnames()),{path.relative_to(root).as_posix() for path in expected})
+
+    def test_live_audio_is_installed_before_the_generation_process_finishes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            worker_root = root/'worker'
+            laptop = root/'laptop'
+            ready = threading.Event()
+            receipt_times = []
+            remote_root = '/home/worker/project'
+            target,component,recipe = self.ready_audio(worker_root,remote_root)
+            local = laptop/target.relative_to(worker_root)
+            voice = worker_root/'chatterbox/Recording.wav'
+            atomic_wave(laptop/'chatterbox/Recording.wav',PCM(8000,b'\0\0'*8000))
+            bundle = io.BytesIO()
+            with tarfile.open(fileobj=bundle,mode='w:gz') as archive:
+                for path in (target,receipt_path(target),component,receipt_path(component),recipe):
+                    archive.add(path,arcname=path.relative_to(worker_root).as_posix(),recursive=False)
+            plan = dict(book='book',segment_id='segment',output_file=str(local),text='Une phrase correcte.',
+                        spans=[{}],palette_sha256='palette')
+            config = dict(target='worker',root=remote_root,python='/home/worker/python',threads=4)
+
+            def receive(*args):
+                installed = install_ready_audio(*args)
+                ready.set()
+                return installed
+
+            def output():
+                yield 'Audio prêt : segment\n'
+                self.assertTrue(ready.wait(8),'Le WAV n’est pas rapatrié pendant la tâche.')
+                proof = json.loads(receipt_path(local).read_text(encoding='utf-8'))
+                self.assertEqual(proof['voice_sha256'],file_hash(voice))
+                self.assertEqual(file_hash(local),file_hash(target))
+                self.assertEqual(Path(proof['components'][0]['file']),laptop/component.relative_to(worker_root))
+                self.assertNotEqual(proof['identity'],'segment')
+                receipt_times.append(receipt_path(local).stat().st_mtime_ns)
+
+            def run(command, **kwargs):
+                if command[0]=='ssh' and ' export ' in command[-1]:
+                    kwargs['stdout'].write(bundle.getvalue())
+                if command[0]=='scp' and 'remote-result-' in command[-1]:
+                    Path(command[-1]).write_bytes(bundle.getvalue())
+                return SimpleNamespace(returncode=0)
+
+            process = MagicMock()
+            process.__enter__.return_value = SimpleNamespace(stdout=output(),wait=lambda:0)
+            with patch('engine.remote_audio.load_config',return_value=config), \
+                 patch('engine.remote_audio.local_audio_plans',return_value={'segment':plan}), \
+                 patch('engine.remote_audio.shutil.which',return_value='ssh'), \
+                 patch('engine.remote_audio.checked_ssh'), \
+                 patch('engine.remote_audio.subprocess.Popen',return_value=process), \
+                 patch('engine.remote_audio.subprocess.run',side_effect=run), \
+                 patch('engine.remote_audio.install_ready_audio',side_effect=receive):
+                self.assertEqual(run_remote(laptop,None,'a'*32,'book',['--book','book']),0)
+            self.assertEqual(file_hash(local),file_hash(target))
+            self.assertNotEqual(json.loads(receipt_path(local).read_text(encoding='utf-8'))['identity'],'segment')
+            self.assertEqual(receipt_times,[receipt_path(local).stat().st_mtime_ns])
+
     def test_source_archive_contains_live_code_but_not_platform_caches(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -167,8 +260,15 @@ class RemoteAudioTests(unittest.TestCase):
                         archive.addfile(member,io.BytesIO(result))
                 return type('Result',(),{'returncode':0})()
 
+            def fake_popen(command, **kwargs):
+                calls.append(command)
+                process = MagicMock()
+                process.__enter__.return_value = SimpleNamespace(stdout=[],wait=lambda:0)
+                return process
+
             with patch('engine.remote_audio.shutil.which',return_value='ssh'), \
                  patch('engine.remote_audio.checked_ssh'), \
+                 patch('engine.remote_audio.subprocess.Popen',side_effect=fake_popen), \
                  patch('engine.remote_audio.subprocess.run',side_effect=fake_run):
                 self.assertEqual(run_remote(root,config,'a'*32,'book',['--book','book']),0)
 

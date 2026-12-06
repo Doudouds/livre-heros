@@ -242,8 +242,11 @@ PY
 
 Avant chaque commande, le panneau synchronise le code, les manuscrits, la
 référence vocale, la palette et la configuration. Le worker garde ses poids,
-ses dépendances Linux, ses caches et ses WAV ; seuls les fichiers modifiés par
-la tâche reviennent sur le portable. Les tons, le mode automatique, les reçus,
+ses dépendances Linux et ses caches. Chaque WAV validé par Medium, son reçu et
+ses composants arrivent sur le portable pendant que le PC fixe traite la suite.
+Le panneau actualise les fichiers prêts au fil des transferts. Le rapatriement
+de fin de tâche récupère aussi les rapports et les fichiers dont le transfert
+immédiat a échoué. Les tons, le mode automatique, les reçus,
 les rapports, l’arrêt et la reprise suivent le même parcours que pour une
 génération locale. Les modèles et dépendances installés sur le portable ne sont
 pas copiés sur Debian.

@@ -509,6 +509,8 @@ class StyledRun:
                     self.progress(f"\nSegment {number}/{len(plans)} | {base['title']} | {base['segment_id']}")
                     try:
                         self.generate(base,record)
+                        if record['status']=='ready':
+                            self.progress(f"Audio prêt : {record['segment_id']}")
                     except (ModelLoadError,MemoryError):
                         raise
                     except (ValueError,RuntimeError) as exc:
