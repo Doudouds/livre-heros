@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from audio.speech_verification import compare_transcript
+from audio.speech_review import ReviewingSpeechVerifier
+from audio.speech_verification import IncompleteSpeech, compare_transcript
 from audio.styled_generation import StyledRun
 from audio.tts_batch import atomic_json, file_hash, read_wave, receipt_path
 from audio.voice_markup import compile_book, parse_markup, render_markup
@@ -122,12 +123,64 @@ class StoryPlanningTests(unittest.TestCase):
 
 
 class ResumeTests(unittest.TestCase):
+    recovery_first = ("Il le porta au moulin; le meunier et sa femme, qui n'avaient pas d'enfants, "
+                      "reçurent celui-là comme si Dieu le leur eût envoyé.")
+    recovery_tail = ('Ils traitèrent de leur mieux le petit orphelin, qui grandit chez eux en forces et en bonnes qualités.')
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(dir=ROOT/'tmp')
         self.folder = Path(self.temporary.name)
 
     def tearDown(self):
         self.temporary.cleanup()
+
+    def test_medium_refusal_splits_early_and_resumes_only_the_refused_sentence(self):
+        first,tail = self.recovery_first,self.recovery_tail
+        text = first+' '+tail
+        plan = fake_plan(self.folder,paragraphs=[text])
+
+        class Reader:
+            def __init__(self,rejected,medium=False):
+                self.rejected,self.medium = rejected,medium
+
+            def verify(self,expected,pcm,**options):
+                heard = expected.rsplit(' ',1)[0] if expected in self.rejected else expected
+                try:
+                    return compare_transcript(expected,heard)
+                except IncompleteSpeech as exc:
+                    if self.medium:
+                        exc.report['review_verifier'] = 'Whisper Medium'
+                    raise
+
+            def verify_complete(self,expected,pcm,**options):
+                return compare_transcript(expected,expected)
+
+        def controller(rejected):
+            return ReviewingSpeechVerifier(lambda:Reader(rejected),lambda:Reader(rejected,medium=True),progress=lambda _:None)
+
+        voice = FakeVoice()
+        run = runner(self.folder,fake=voice,verifier=controller({text,tail}))
+        self.assertEqual(run.run([plan]),1)
+        self.assertEqual([spoken for spoken,_ in voice.calls],[text,first,tail,tail,tail])
+        self.assertFalse(Path(plan['output_file']).exists())
+
+        no_synthesis = lambda *args:self.fail('La réécoute seule a demandé la synthèse.')
+        cache_only = runner(self.folder,backend_factory=no_synthesis,verifier=controller(set()),recheck_only=True)
+        self.assertEqual(cache_only.run([plan]),1)
+
+        resumed = FakeVoice()
+        self.assertEqual(runner(self.folder,fake=resumed,verifier=controller(set())).run([plan]),0)
+        self.assertEqual([spoken for spoken,_ in resumed.calls],[tail])
+        proof = Content.read(receipt_path(plan['output_file']))
+        self.assertEqual(proof['verification']['review_verifier'],'Whisper Medium')
+        self.assertTrue(proof['verification']['final_review_required'])
+
+    def test_unconfirmed_refusal_keeps_trying_the_original_block(self):
+        text = self.recovery_first+' '+self.recovery_tail
+        plan = fake_plan(self.folder,paragraphs=[text])
+        voice = FakeVoice()
+        self.assertEqual(runner(self.folder,fake=voice,verifier=Verifier(fail_chunk=2)).run([plan]),0)
+        self.assertEqual([spoken for spoken,_ in voice.calls],[text,text,text])
 
     def test_finished_run_is_preserved_without_loading_tts_or_asr(self):
         plans = [fake_plan(self.folder)]

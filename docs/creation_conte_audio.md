@@ -281,9 +281,15 @@ sont synthétisées une seule fois par profil et réutilisées depuis le cache.
    Si Small reste incertain, un **deuxième modèle, Whisper Medium**, vérifie le
    même enregistrement avec les mêmes critères. Les deux verdicts sont
    conservés. Le texte attendu ne sert jamais de prompt à l'un ou l'autre.
-5. Une prise refusée est conservée dans `rejected`, puis régénérée avec une
-   autre graine, trois essais par défaut. Si nécessaire, le découpage est réduit
-   avec une profondeur bornée, uniquement aux fins de phrases ou de propositions.
+5. Une prise refusée est conservée dans `rejected`. Sur un bloc de 200 caractères
+   ou plus, le premier refus confirmé par Whisper Medium déclenche le découpage
+   à une fin de phrase naturelle, si une telle coupure est possible. À la reprise,
+   un refus déjà documenté pour le même texte et la même politique, avec un WAV
+   intact, permet de reprendre directement à ce découpage. Les sous-passages
+   vérifiés sont réutilisés. Dans les autres cas, les nouvelles graines sont
+   essayées jusqu'à la limite prévue (trois essais par défaut), puis le découpage
+   de secours peut aussi utiliser des fins de propositions. La profondeur reste
+   bornée.
    Les phrases complètes de secours contiennent au moins six mots, les
    propositions au moins huit (une citation complète peut en compter six).
    Aucune coupe artificielle après « de », « avec », un déterminant ou une

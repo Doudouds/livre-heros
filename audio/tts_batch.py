@@ -12,6 +12,8 @@ from pathlib import Path
 from engine.content import segment_id
 
 PIPELINE_VERSION = 1
+EARLY_RECOVERY_MIN_CHARS = 200
+SENTENCE_ABBREVIATIONS = {'m','mme','mlle','dr','pr','st','ste','etc','cf','ex'}
 
 
 def digest(value):
@@ -82,12 +84,11 @@ def split_linguistic(text, max_chars=300):
     if not text:
         raise ValueError('Texte vide.')
     endings = re.compile(r'[.!?…]+(?:\s*[»”"\)\]])*(?=\s|$)')
-    abbreviations = {'m', 'mme', 'mlle', 'dr', 'pr', 'st', 'ste', 'etc', 'cf', 'ex'}
     sentences, start = [], 0
     for match in endings.finditer(text):
         if match.group() == '.':
             last_word = re.search(r'(\w+)$', text[:match.start()])
-            if last_word and (last_word[1].lower() in abbreviations or
+            if last_word and (last_word[1].lower() in SENTENCE_ABBREVIATIONS or
                               (len(last_word[1]) == 1 and last_word[1].isupper())):
                 continue
         sentences.append(text[start:match.end()].strip())
@@ -132,7 +133,7 @@ SPLITTERS = {'paragraph-sentence-v1': split_text,
              'linguistic-v1': split_linguistic, 'whole-text-v1': whole_text}
 
 
-def recovery_parts(text):
+def recovery_parts(text, *, sentences_only=False):
     """Couper à une vraie frontière de phrase/proposition, jamais au nombre de caractères."""
     text = ' '.join(text.split())
     dangling = {'de','du','des','à','au','aux','et','ou','ni','que','qui','dont','si',
@@ -144,12 +145,17 @@ def recovery_parts(text):
         if not right:
             continue
         punctuation = match.group()[0]
+        if sentences_only and punctuation not in '.!?…':
+            continue
         minimum_right = 6 if punctuation in '.!?…' or right.startswith(('«','“','"')) else 8
         minimum_left = 6 if punctuation in '.!?…' else 8
         if len(left.split()) < minimum_left or len(right.split()) < minimum_right:
             continue
         last = re.search(r"([\w’']+)[^\w]*$",left)
         if last and (last[1].lower() in dangling or last[1].lower() in {'m','mme','mlle','dr','etc'}):
+            continue
+        if sentences_only and punctuation=='.' and last and (last[1].lower() in SENTENCE_ABBREVIATIONS or
+                                                              (len(last[1])==1 and last[1].isupper())):
             continue
         candidates.append((abs(len(left)-len(right))+(0 if punctuation in '.!?…' else 50),left,right))
     if not candidates:
@@ -158,6 +164,14 @@ def recovery_parts(text):
     if left+' '+right != text:
         raise ValueError('Le découpage de secours a modifié les paroles.')
     return [left,right]
+
+
+def early_recovery_parts(text):
+    if len(text) >= EARLY_RECOVERY_MIN_CHARS:
+        parts = recovery_parts(text,sentences_only=True)
+        if len(parts)>1:
+            return parts
+    return None
 
 
 def read_manifest(path, project_root, output_dir=None):
@@ -290,6 +304,10 @@ def batch_lock(path):
 
 class ModelLoadError(RuntimeError):
     pass
+
+
+def medium_refused(check):
+    return isinstance(check,dict) and check.get('passed') is False and check.get('review_verifier')=='Whisper Medium'
 
 
 class Batch:
@@ -425,6 +443,18 @@ class Batch:
             return pcm
         return None
 
+    def has_medium_rejection(self, identity, text):
+        for path in (self.cache_dir/self.profile/'rejected'/identity).glob('attempt_*.json'):
+            try:
+                report = json.loads(path.read_text(encoding='utf-8'))
+                if (isinstance(report,dict) and report.get('policy')==self.validation_id and report.get('text')==text
+                        and medium_refused(report.get('verification')) and report.get('sha256')
+                        and file_hash(path.with_suffix('.wav'))==report['sha256']):
+                    return True
+            except (OSError,ValueError):
+                continue
+        return False
+
     def chunk(self, text, depth=0):
         from .speech_verification import IncompleteSpeech
         identity = digest({'profile': self.profile, 'text': text})
@@ -449,14 +479,17 @@ class Batch:
         recovered = self.recover_rejected(identity,text,path)
         if recovered is not None:
             return recovered
+        can_split = self.verifier_factory and self.recipe['splitter'] != 'whole-text-v1' and depth < 2
+        early_parts = early_recovery_parts(text) if can_split and self.recipe['splitter']=='linguistic-v1' else None
+        shorter = early_parts if early_parts and self.has_medium_rejection(identity,text) else None
         counter_path = self.cache_dir / self.profile / 'attempts' / (identity + '.json')
         try:
             count = json.loads(counter_path.read_text(encoding='utf-8'))['count']
         except (OSError,ValueError,KeyError):
             count = 0
-        backend = self.backend()
         last_error = None
-        for attempt in range(self.attempts):
+        for attempt in range(0 if shorter else self.attempts):
+            backend = self.backend()
             number = count + attempt
             seed = (self.recipe['seed'] + int(identity[:12],16) + number*104729) % (2**31)
             # Sauvé avant l'appel : une reprise essaiera une autre graine, même
@@ -484,10 +517,16 @@ class Batch:
                 exc.__traceback__ = None
                 exc.__context__ = None
                 exc.__cause__ = None
+                if early_parts and isinstance(exc,IncompleteSpeech) and medium_refused(exc.report):
+                    shorter = early_parts
+                    break
         # Une phrase trop longue pour une génération stable devient plusieurs
         # passages, chacun contrôlé et sauvegardé séparément. Profondeur bornée.
-        if self.verifier_factory and self.recipe['splitter'] != 'whole-text-v1' and depth < 2:
-            shorter = recovery_parts(text)
+        if can_split:
+            if shorter:
+                self.progress('Refus confirmé par Whisper Medium : découpage à une fin de phrase avant un nouvel essai.')
+            else:
+                shorter = recovery_parts(text)
             if len(shorter) > 1:
                 self.stats['fallback_splits'] += 1
                 self.progress('Le passage reste suspect : découpage en passages plus courts et nouveaux contrôles.')

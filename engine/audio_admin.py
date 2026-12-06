@@ -16,7 +16,7 @@ import uuid
 import wave
 
 from audio.pronunciation import pronunciation_identity
-from audio.tts_batch import (atomic_json, atomic_wave, batch_lock, digest, file_hash, read_wave,
+from audio.tts_batch import (atomic_json, atomic_wave, batch_lock, digest, early_recovery_parts, file_hash, read_wave,
                              receipt_matches, receipt_path, recovery_parts, split_linguistic)
 from audio.take_history import HISTORY_LIMIT, list_takes
 from audio.take_tones import effective_spans, receipt_tones
@@ -343,11 +343,14 @@ class AudioInventory:
                 continue
 
         # Le générateur tente jusqu'à deux niveaux de découpage de secours.
-        pieces = recovery_parts(text) if depth < 2 else [text]
-        if len(pieces)>1:
-            blocks = [self._preview_block(profile,piece,excerpts,depth+1) for piece in pieces]
-            if all(blocks):
-                return tuple(path for block in blocks for path in block)
+        if depth < 2:
+            normal = tuple(recovery_parts(text))
+            early = tuple(early_recovery_parts(text) or normal)
+            for pieces in dict.fromkeys((early,normal)):
+                if len(pieces)>1:
+                    blocks = [self._preview_block(profile,piece,excerpts,depth+1) for piece in pieces]
+                    if all(blocks):
+                        return tuple(path for block in blocks for path in block)
         return ()
 
     def portion_preview_file(self, preview):
