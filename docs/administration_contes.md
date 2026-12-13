@@ -258,7 +258,8 @@ Installer l’[édition personnelle](application_android.md#compilation) puis ou
 quand aucun lecteur n’est associé. Sous le titre du conte, le jeu et l’écoute
 automatique affichent chacun le nombre de fichiers prêts. Le bouton du mode
 ouvre sa liste de segments. Les WAV validés peuvent s’écouter directement avec
-**Écouter**. Toucher la ligne d’un passage donne accès à son texte, à la
+**Écouter**, y compris pendant une génération ou l’actualisation du suivi.
+Toucher la ligne d’un passage donne accès à son texte, à la
 génération ciblée et aux nouvelles prises. **Compléter** traite les fichiers
 restants, en écartant les WAV déjà prêts. Pour un nouveau conte déjà intégré,
 écouter les deux débuts puis les valider avant de compléter les lots. Si un

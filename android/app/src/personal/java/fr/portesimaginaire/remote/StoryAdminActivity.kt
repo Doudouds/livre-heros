@@ -25,6 +25,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 class StoryAdminActivity : Activity() {
     private val green = Color.rgb(36, 79, 73)
@@ -33,10 +34,12 @@ class StoryAdminActivity : Activity() {
     private val surface = Color.rgb(255, 252, 246)
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
+    private val playbackExecutor = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("story_admin", MODE_PRIVATE) }
     private lateinit var body: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var notice: TextView
+    private lateinit var audioNotice: TextView
     private lateinit var audioControl: Button
     private var endpoint: AdminEndpoint? = null
     private var settings = true
@@ -50,6 +53,8 @@ class StoryAdminActivity : Activity() {
     private var showTask = false
     private var player: MediaPlayer? = null
     private var playbackFile: File? = null
+    private var playbackTask: Future<*>? = null
+    private var playbackRequest = 0L
     private val poll = object : Runnable {
         override fun run() {
             if (foreground && !settings && !running) refresh()
@@ -70,7 +75,13 @@ class StoryAdminActivity : Activity() {
         val header = LinearLayout(this).apply { setPadding(dp(16), dp(8), dp(16), dp(5)) }
         header.addView(button("Retour") { finish() })
         header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        header.addView(button("Connexion SSH") { if (!running) { settings = true; render() } })
+        header.addView(button("Connexion SSH") {
+            if (!running) {
+                stopListening()
+                settings = true
+                render()
+            }
+        })
         root.addView(header)
         notice = label("", 14).apply {
             setPadding(dp(20), dp(4), dp(20), dp(4))
@@ -78,10 +89,15 @@ class StoryAdminActivity : Activity() {
             visibility = View.GONE
         }
         root.addView(notice)
-        audioControl = button("Arrêter l’écoute") { stopListening(); showNotice("") }.apply {
+        val audioBar = LinearLayout(this).apply { setPadding(dp(20), 0, dp(16), 0) }
+        audioNotice = label("", 14).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             visibility = View.GONE
         }
-        root.addView(audioControl)
+        audioBar.addView(audioNotice, LinearLayout.LayoutParams(0, -2, 1f))
+        audioControl = button("Arrêter l’écoute") { stopListening() }.apply { visibility = View.GONE }
+        audioBar.addView(audioControl)
+        root.addView(audioBar)
         scroll = ScrollView(this).apply { isFillViewport = true }
         body = column().apply { setPadding(dp(20), dp(12), dp(20), dp(24)) }
         scroll.addView(body)
@@ -116,6 +132,7 @@ class StoryAdminActivity : Activity() {
 
     override fun onDestroy() {
         executor.shutdownNow()
+        playbackExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -219,11 +236,11 @@ class StoryAdminActivity : Activity() {
         for (row in rows) {
             val id = row.getString("id")
             val item = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            item.addView(button(rowLabel(row)) { if (!running) segmentDetails(row, writable) }.apply {
+            item.addView(button(rowLabel(row)) { segmentDetails(row, writable) }.apply {
                 gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { topMargin = dp(4); rightMargin = dp(6) })
             if (row.optString("status") == "ready") {
-                item.addView(button("Écouter", enabled = online) { listen(id) }.apply {
+                item.addView(button("Écouter") { listen(id) }.apply {
                     contentDescription = "Écouter · ${rowLabel(row)}"
                 })
             }
@@ -244,10 +261,10 @@ class StoryAdminActivity : Activity() {
                     command(request("generate").put("target", "first"))
                 })
             }
-            if (gameReady) catalog.addView(button("Écouter le début du jeu", enabled = online) {
+            if (gameReady) catalog.addView(button("Écouter le début du jeu") {
                 firstGame?.let { listen(it.getString("id"), "interactive") }
             })
-            if (autoReady) catalog.addView(button("Écouter le début automatique", enabled = online) {
+            if (autoReady) catalog.addView(button("Écouter le début automatique") {
                 firstAuto?.let { listen(it.getString("id"), "automatic") }
             })
             if (modes == null || (gameReady && autoReady)) {
@@ -333,7 +350,7 @@ class StoryAdminActivity : Activity() {
         val dialog = AlertDialog.Builder(this).setTitle(rowLabel(row))
             .setView(ScrollView(this).apply { addView(content) }).setPositiveButton("Fermer", null).create()
         if (ready) {
-            content.addView(button("Écouter sur le téléphone", enabled = online) { dialog.dismiss(); listen(id) })
+            content.addView(button("Écouter sur le téléphone") { dialog.dismiss(); listen(id) })
             content.addView(button("Refaire le segment", enabled = writable) {
                 dialog.dismiss()
                 confirm("Refaire ce segment ?", "La version en service reste disponible jusqu’à validation de la nouvelle prise.", "Refaire") {
@@ -398,7 +415,7 @@ class StoryAdminActivity : Activity() {
         book = snapshot.book
         if (hasInventory || book.isEmpty()) inventory = snapshot.inventory
         if (hasInventory) prefs.edit().putString("book", book).putString("mode", mode).apply()
-        if (player == null) showNotice("")
+        showNotice("")
         if (changed) render(resetScroll)
     }
 
@@ -431,41 +448,68 @@ class StoryAdminActivity : Activity() {
     }
 
     private fun listen(segment: String, selectedMode: String = mode) {
-        if (running) return
+        if (!foreground || settings) return
         val target = endpoint ?: return
         val action = request("listen", segment, selectedMode)
         stopListening()
-        work("Chargement du segment…", {
-            val file = File.createTempFile("story-admin-", ".wav", cacheDir)
-            try {
-                AdminSsh.audio(target, action, file)
-                file
-            } catch (failure: Exception) {
-                file.delete()
-                throw failure
-            }
-        }) { file ->
-            if (!foreground) { file.delete(); return@work }
-            playbackFile = file
-            runCatching {
-                player = MediaPlayer().apply {
-                    file.inputStream().use { setDataSource(it.fd) }
-                    setOnPreparedListener { it.start(); showNotice("Lecture du segment sur le téléphone.") }
-                    setOnCompletionListener { stopListening(); showNotice("") }
-                    setOnErrorListener { _, _, _ -> stopListening(); showNotice("Impossible de lire ce WAV."); true }
+        val requestId = playbackRequest
+        showAudioNotice("Chargement du segment…")
+        audioControl.visibility = View.VISIBLE
+        playbackTask = playbackExecutor.submit {
+            val result = runCatching {
+                val file = File.createTempFile("story-admin-", ".wav", cacheDir)
+                try {
+                    AdminSsh.audio(target, action, file)
+                    file
+                } catch (failure: Exception) {
+                    file.delete()
+                    throw failure
                 }
-                audioControl.visibility = View.VISIBLE
-                player?.prepareAsync()
-            }.onFailure { stopListening(); showNotice("Impossible de lire ce WAV.") }
+            }
+            runOnUiThread {
+                if (!foreground || isDestroyed || requestId != playbackRequest) {
+                    result.getOrNull()?.delete()
+                    return@runOnUiThread
+                }
+                playbackTask = null
+                result.onSuccess(::playDownloadedSegment).onFailure {
+                    stopListening(it.message.orEmpty().ifBlank { "Le téléchargement du WAV a échoué." })
+                }
+            }
         }
     }
 
-    private fun stopListening() {
+    private fun playDownloadedSegment(file: File) {
+        playbackFile = file
+        runCatching {
+            val media = MediaPlayer()
+            player = media
+            file.inputStream().use { media.setDataSource(it.fd) }
+            media.setOnPreparedListener {
+                if (player === it) {
+                    it.start()
+                    showAudioNotice("Lecture du segment sur le téléphone.")
+                }
+            }
+            media.setOnCompletionListener { if (player === it) stopListening() }
+            media.setOnErrorListener { source, _, _ ->
+                if (player === source) stopListening("Impossible de lire ce WAV.")
+                true
+            }
+            media.prepareAsync()
+        }.onFailure { stopListening("Impossible de lire ce WAV.") }
+    }
+
+    private fun stopListening(message: String = "") {
+        playbackRequest++
+        playbackTask?.cancel(true)
+        playbackTask = null
         player?.release()
         player = null
         playbackFile?.delete()
         playbackFile = null
         audioControl.visibility = View.GONE
+        showAudioNotice(message)
     }
 
     private fun <T> work(message: String?, background: () -> T, done: (T) -> Unit) {
@@ -476,10 +520,7 @@ class StoryAdminActivity : Activity() {
         executor.execute {
             val result = runCatching(background)
             runOnUiThread {
-                if (isDestroyed) {
-                    (result.getOrNull() as? File)?.delete()
-                    return@runOnUiThread
-                }
+                if (isDestroyed) return@runOnUiThread
                 running = false
                 result.onSuccess(done).onFailure {
                     showNotice(it.message.orEmpty().ifBlank { "Le PC fixe est inaccessible." })
@@ -515,6 +556,11 @@ class StoryAdminActivity : Activity() {
     private fun showNotice(message: String) {
         notice.text = message
         notice.visibility = if (message.isBlank()) View.GONE else View.VISIBLE
+    }
+
+    private fun showAudioNotice(message: String) {
+        audioNotice.text = message
+        audioNotice.visibility = if (message.isBlank()) View.GONE else View.VISIBLE
     }
 
     private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else

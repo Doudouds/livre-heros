@@ -2,7 +2,13 @@ package fr.portesimaginaire.remote
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
@@ -23,6 +29,63 @@ class StoryAdminDeviceTest {
         InstrumentationRegistry.getInstrumentation().sendStatus(Activity.RESULT_OK, Bundle().apply {
             putString("phonePublicKey", publicKey)
         })
+    }
+
+    @Test fun listensWhileRefreshingDuringGeneration() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val prefs = context.getSharedPreferences("story_admin", Context.MODE_PRIVATE)
+        val endpoint = runCatching {
+            AdminEndpoint(prefs.getString("host", "").orEmpty(), prefs.getInt("port", 22),
+                prefs.getString("user", "").orEmpty(), prefs.getString("fingerprint", "").orEmpty())
+        }.getOrNull()
+        assumeTrue("Panneau SSH déjà configuré requis", endpoint != null)
+        val request = JSONObject().put("action", "status")
+        val before = AdminSsh.query(requireNotNull(endpoint), request)
+        val requiredBusy = InstrumentationRegistry.getArguments().getString("requireBusyWorker") == "true"
+        if (requiredBusy) assertTrue("Une génération doit être en cours", before.getBoolean("busy"))
+        val activity = instrumentation.startActivitySync(Intent(context, StoryAdminActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        try {
+            fun controls() = visibleViews(activity.window.decorView).filterIsInstance<Button>()
+            awaitUi(35_000) { controls().any { it.contentDescription?.startsWith("Écouter · Passage") == true } }
+            instrumentation.runOnMainSync {
+                val buttons = controls()
+                assertTrue(buttons.first { it.text == "Actualiser" }.performClick())
+                assertTrue(buttons.first { it.contentDescription?.startsWith("Écouter · Passage") == true }.performClick())
+                assertTrue("Le clic Écouter est accepté pendant l’actualisation", controls().any { it.text == "Arrêter l’écoute" })
+            }
+            awaitUi(75_000) {
+                val reading = visibleViews(activity.window.decorView).filterIsInstance<TextView>()
+                    .any { it.text == "Lecture du segment sur le téléphone." }
+                if (reading) controls().first { it.text == "Arrêter l’écoute" }.performClick()
+                reading
+            }
+            val after = AdminSsh.query(endpoint, request)
+            if (requiredBusy) {
+                assertTrue("La génération se poursuit pendant l’écoute", after.getBoolean("busy"))
+                assertEquals(before.getJSONObject("job").optString("id"), after.getJSONObject("job").optString("id"))
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
+    private fun visibleViews(view: View): List<View> {
+        if (view.visibility != View.VISIBLE) return emptyList()
+        return listOf(view) + if (view is ViewGroup) {
+            (0 until view.childCount).flatMap { visibleViews(view.getChildAt(it)) }
+        } else emptyList()
+    }
+
+    private fun awaitUi(timeout: Long, condition: () -> Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        var ready = false
+        while (!ready && SystemClock.elapsedRealtime() < deadline) {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { ready = condition() }
+            if (!ready) SystemClock.sleep(50)
+        }
+        assertTrue("Le panneau n’a pas atteint l’état attendu", ready)
     }
 
     @Test fun readWorkerOverSsh() {
