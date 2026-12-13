@@ -11,6 +11,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.DataInputStream
+import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class StoryAdminDeviceTest {
@@ -40,7 +42,29 @@ class StoryAdminDeviceTest {
             .first { it == "roi_grenouille" }
         for ((mode, count) in listOf("interactive" to 21, "automatic" to 11)) {
             val selection = JSONObject().put("action", "inventory").put("book", book).put("mode", mode)
-            assertEquals(count, AdminSsh.query(target, selection).getJSONArray("rows").length())
+            val catalog = AdminSsh.query(target, selection)
+            val rows = catalog.getJSONArray("rows")
+            val summary = catalog.getJSONObject("modes").getJSONObject(mode)
+            assertEquals(count, rows.length())
+            assertEquals(count, summary.getInt("total"))
+            assertEquals((0 until rows.length()).count { rows.getJSONObject(it).getString("status") == "ready" },
+                summary.getInt("ready"))
+            val first = summary.getJSONObject("first")
+            if (first.getString("status") == "ready" && mode == "automatic") {
+                val context = InstrumentationRegistry.getInstrumentation().targetContext
+                val wave = File.createTempFile("admin-test-", ".wav", context.cacheDir)
+                try {
+                    AdminSsh.audio(target, selection.put("action", "listen").put("segment", first.getString("id")), wave)
+                    val signature = ByteArray(4)
+                    DataInputStream(wave.inputStream()).use {
+                        it.readFully(signature)
+                        assertEquals("RIFF", String(signature, Charsets.US_ASCII))
+                        assertEquals(wave.length(), Integer.reverseBytes(it.readInt()).toLong() + 8L)
+                    }
+                } finally {
+                    wave.delete()
+                }
+            }
         }
         if (args.getString("saveAdminEndpoint") == "true") {
             val preferences = InstrumentationRegistry.getInstrumentation().targetContext

@@ -6,8 +6,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from engine.audio_admin import AdminJobs
 from engine.mobile_audio_admin import decode_command, job_request
 from engine.remote_audio_worker import acknowledge, schedule_poweroff, shutdown_pending, worker_operation
+from tools.generate_story_audio import parser, plans_for_book
 
 
 class MobileAudioAdminTests(unittest.TestCase):
@@ -42,7 +44,40 @@ class MobileAudioAdminTests(unittest.TestCase):
             book, start = job_request({'action':'resume','job':'latest'},jobs)
         self.assertEqual(book,'roi_grenouille')
         start()
-        jobs.resume.assert_called_once_with(shutdown_when_idle=False)
+        jobs.resume.assert_called_once_with(shutdown_when_idle=False,skip_ready=True)
+
+    def test_completion_plans_only_incomplete_segments_and_omits_complete_mode(self):
+        def row(identifier, status):
+            return dict(plan=dict(segment_id=identifier),status=status)
+
+        with tempfile.TemporaryDirectory() as temp:
+            jobs = AdminJobs(temp,worker_threads=4)
+            with patch('engine.audio_admin.AudioInventory') as inventory, \
+                 patch('engine.audio_admin.Content.read',return_value={'profiles':{}}), \
+                 patch.object(jobs,'start',side_effect=lambda label,intent,specifications: specifications(Path(temp))):
+                inventory.return_value.rows.side_effect = lambda book,mode: (
+                    [row('automatic-ready','ready'),row('automatic-missing','missing'),row('automatic-failed','failed')]
+                    if mode else [row('interactive-ready','ready')])
+                specs = jobs.start_audio('test',both=True,skip_ready=True)
+                self.assertEqual(len(specs),1)
+                command = specs[0]['command']
+                self.assertIn('--automatic',command)
+                self.assertEqual([command[i+1] for i,value in enumerate(command) if value=='--include-segment-id'],
+                                 ['automatic-missing','automatic-failed'])
+                self.assertEqual(specs[0]['progress_total'],2)
+                self.assertIsNone(jobs.start_audio('test',first=True,skip_ready=True))
+                self.assertEqual(jobs.start.call_count,1)
+
+    def test_bulk_selection_keeps_plan_order_and_refuses_an_id_from_the_other_mode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            args = parser().parse_args(['--automatic','--output-dir',temp])
+            plan = plans_for_book(args)
+            args.include_segment_id = [plan[2]['segment_id'],plan[0]['segment_id']]
+            actual = plans_for_book(args)
+            self.assertEqual(actual,[plan[0],plan[2]])
+            args.automatic = False
+            with self.assertRaisesRegex(ValueError,'Variante audio inconnue'):
+                plans_for_book(args)
 
     def test_shutdown_uses_fixed_command_and_shares_generation_lock(self):
         with tempfile.TemporaryDirectory() as temp, patch('engine.remote_audio_worker.subprocess.run') as run:

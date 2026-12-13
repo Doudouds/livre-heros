@@ -37,6 +37,7 @@ class StoryAdminActivity : Activity() {
     private lateinit var body: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var notice: TextView
+    private lateinit var audioControl: Button
     private var endpoint: AdminEndpoint? = null
     private var settings = true
     private var running = false
@@ -46,7 +47,7 @@ class StoryAdminActivity : Activity() {
     private var inventory = JSONObject()
     private var book = ""
     private var mode = "interactive"
-    private var segment = ""
+    private var showTask = false
     private var player: MediaPlayer? = null
     private var playbackFile: File? = null
     private val poll = object : Runnable {
@@ -62,9 +63,9 @@ class StoryAdminActivity : Activity() {
                 prefs.getString("user", "").orEmpty(), prefs.getString("fingerprint", "").orEmpty())
         }.getOrNull()
         settings = endpoint == null
-        book = savedInstanceState?.getString("book").orEmpty()
-        mode = savedInstanceState?.getString("mode") ?: mode
-        segment = savedInstanceState?.getString("segment").orEmpty()
+        book = savedInstanceState?.getString("book") ?: prefs.getString("book", "").orEmpty()
+        mode = savedInstanceState?.getString("mode") ?: prefs.getString("mode", "interactive").orEmpty()
+        showTask = savedInstanceState?.getBoolean("showTask") ?: false
         val root = column().apply { setBackgroundColor(paper) }
         val header = LinearLayout(this).apply { setPadding(dp(16), dp(8), dp(16), dp(5)) }
         header.addView(button("Retour") { finish() })
@@ -77,6 +78,10 @@ class StoryAdminActivity : Activity() {
             visibility = View.GONE
         }
         root.addView(notice)
+        audioControl = button("Arrêter l’écoute") { stopListening(); showNotice("") }.apply {
+            visibility = View.GONE
+        }
+        root.addView(audioControl)
         scroll = ScrollView(this).apply { isFillViewport = true }
         body = column().apply { setPadding(dp(20), dp(12), dp(20), dp(24)) }
         scroll.addView(body)
@@ -117,7 +122,7 @@ class StoryAdminActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("book", book)
         outState.putString("mode", mode)
-        outState.putString("segment", segment)
+        outState.putBoolean("showTask", showTask)
         super.onSaveInstanceState(outState)
     }
 
@@ -163,10 +168,117 @@ class StoryAdminActivity : Activity() {
 
     private fun dashboard() {
         val job = status.optJSONObject("job") ?: JSONObject()
+        val books = status.optJSONArray("books").objects()
         val busy = status.optBoolean("busy")
         val pending = status.optBoolean("shutdown_pending")
         val writable = online && !busy && !pending
-        val operation = card(body)
+        if (books.isEmpty()) {
+            taskPanel(card(body), books, job, writable, busy, pending)
+            return
+        }
+        val catalog = card(body)
+        val title = books.firstOrNull { it.optString("id") == book }?.optString("title") ?: "Choisir un conte"
+        catalog.addView(button(title, enabled = online) {
+            choose("Conte", books.map { it.optString("title") }) { index ->
+                book = books[index].optString("id")
+                inventory = JSONObject()
+                render(true)
+                refresh(true)
+            }
+        })
+        val modes = inventory.optJSONObject("modes")
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((key, name) in listOf("interactive" to "Jeu interactif", "automatic" to "Écoute automatique")) {
+            val summary = modes?.optJSONObject(key)
+            val caption = if (summary == null) name else "$name\n${summary.optInt("ready")}/${summary.optInt("total")} prêts"
+            tabs.addView(button(caption, primary = mode == key, enabled = online) {
+                if (!running && key != mode) {
+                    mode = key
+                    inventory = JSONObject()
+                    render(true)
+                    refresh(true)
+                }
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { topMargin = dp(6); rightMargin = dp(4) })
+        }
+        catalog.addView(tabs)
+        if (inventory.has("approved")) generationActions(catalog, modes, writable)
+
+        val taskLabel = if (job.optString("status") == "running") "Génération en cours · afficher le suivi"
+            else "Suivi des tâches et extinction du PC"
+        catalog.addView(button(if (showTask) "Masquer le suivi des tâches" else taskLabel) {
+            showTask = !showTask
+            render()
+        })
+        catalog.addView(button("Actualiser", enabled = !running) { refresh(true) })
+        if (showTask) taskPanel(card(body), books, job, writable, busy, pending)
+
+        val rows = inventory.optJSONArray("rows").objects()
+        if (rows.isEmpty()) return
+        val list = card(body)
+        list.addView(label("Segments audio", 20, heading = true))
+        for (row in rows) {
+            val id = row.getString("id")
+            val item = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            item.addView(button(rowLabel(row)) { if (!running) segmentDetails(row, writable) }.apply {
+                gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { topMargin = dp(4); rightMargin = dp(6) })
+            if (row.optString("status") == "ready") {
+                item.addView(button("Écouter", enabled = online) { listen(id) }.apply {
+                    contentDescription = "Écouter · ${rowLabel(row)}"
+                })
+            }
+            list.addView(item)
+        }
+    }
+
+    private fun generationActions(catalog: LinearLayout, modes: JSONObject?, writable: Boolean) {
+        val firstGame = modes?.optJSONObject("interactive")?.optJSONObject("first")
+        val firstAuto = modes?.optJSONObject("automatic")?.optJSONObject("first")
+        if (!inventory.optBoolean("approved")) {
+            val gameReady = firstGame?.optString("status") == "ready"
+            val autoReady = firstAuto?.optString("status") == "ready"
+            if (gameReady && autoReady) {
+                catalog.addView(label("Les deux débuts sont prêts à écouter avant validation.", 14))
+            } else {
+                catalog.addView(button("Générer les débuts manquants", enabled = writable) {
+                    command(request("generate").put("target", "first"))
+                })
+            }
+            if (gameReady) catalog.addView(button("Écouter le début du jeu", enabled = online) {
+                firstGame?.let { listen(it.getString("id"), "interactive") }
+            })
+            if (autoReady) catalog.addView(button("Écouter le début automatique", enabled = online) {
+                firstAuto?.let { listen(it.getString("id"), "automatic") }
+            })
+            if (modes == null || (gameReady && autoReady)) {
+                catalog.addView(button("Valider les deux débuts écoutés", enabled = writable) {
+                    confirm("Valider les deux débuts ?", "Valide après avoir écouté le début de chaque mode.", "Valider") {
+                        command(request("approve"))
+                    }
+                })
+            }
+            return
+        }
+        val remaining = modes?.let { summaries ->
+            listOf("interactive", "automatic").sumOf { key ->
+                val summary = summaries.getJSONObject(key)
+                summary.getInt("total") - summary.getInt("ready")
+            }
+        }
+        if (remaining == 0) {
+            catalog.addView(label("Les deux versions sont complètes.", 14))
+        } else {
+            val title = when (remaining) {
+                null -> "Compléter les deux versions"
+                1 -> "Compléter 1 audio"
+                else -> "Compléter $remaining audios"
+            }
+            catalog.addView(button(title, true, writable) { command(request("generate").put("target", "both")) })
+        }
+    }
+
+    private fun taskPanel(operation: LinearLayout, books: List<JSONObject>, job: JSONObject, writable: Boolean,
+                          busy: Boolean, pending: Boolean) {
         operation.addView(label(endpoint?.host.orEmpty(), 17, heading = true))
         val jobState = job.optString("status")
         operation.addView(label(when {
@@ -179,6 +291,9 @@ class StoryAdminActivity : Activity() {
             jobState == "stopped" -> "Dernière tâche arrêtée"
             else -> "Aucune tâche lancée"
         }, 15))
+        books.firstOrNull { it.optString("id") == job.optString("book") }?.let {
+            operation.addView(label(it.optString("title"), 14))
+        }
         job.optJSONObject("progress")?.let { progress ->
             operation.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 100
@@ -202,73 +317,39 @@ class StoryAdminActivity : Activity() {
                 command(request("stop").put("job", job.optString("id")))
             }
         })
-        operation.addView(button("Actualiser") { refresh(true) })
         operation.addView(button("Éteindre le PC fixe", enabled = writable) {
             confirm("Éteindre ${endpoint?.host} ?", "Le PC fixe s’éteindra dans une minute.", "Programmer l’extinction") {
                 command(request("shutdown"))
             }
         })
 
-        val books = status.optJSONArray("books").objects()
-        if (books.isEmpty()) return
-        val catalog = card(body)
-        val title = books.firstOrNull { it.optString("id") == book }?.optString("title") ?: "Choisir un conte"
-        catalog.addView(button(title, enabled = online) {
-            choose("Conte", books.map { it.optString("title") }) { index ->
-                book = books[index].optString("id")
-                segment = ""; inventory = JSONObject(); render(); refresh(true)
-            }
-        })
-        catalog.addView(button(if (mode == "automatic") "Écoute automatique" else "Jeu interactif", enabled = online) {
-            choose("Mode", listOf("Jeu interactif", "Écoute automatique")) { index ->
-                mode = if (index == 0) "interactive" else "automatic"
-                segment = ""; inventory = JSONObject(); render(); refresh(true)
-            }
-        })
-        if (!inventory.has("approved")) return
-        if (!inventory.optBoolean("approved")) {
-            catalog.addView(button("Générer les premiers audios · 2 modes", true, writable) {
-                command(request("generate").put("target", "first"))
-            })
-            catalog.addView(button("Valider les premiers audios écoutés", enabled = writable) {
-                confirm("As-tu écouté les deux premiers audios ?", "Valide après avoir écouté le début du jeu et celui de l’écoute automatique.", "Valider") {
-                    command(request("approve"))
-                }
-            })
-        } else {
-            catalog.addView(button("Compléter les deux versions", true, writable) {
-                command(request("generate").put("target", "both"))
-            })
-        }
-        val rows = inventory.optJSONArray("rows").objects()
-        val row = rows.firstOrNull { it.optString("id") == segment }
-        catalog.addView(button(row?.let(::rowLabel) ?: "Choisir un segment", enabled = rows.isNotEmpty()) {
-            choose("Segment", rows.map(::rowLabel)) { index ->
-                segment = rows[index].optString("id")
-                render()
-            }
-        })
-        if (row == null) return
+    }
+
+    private fun segmentDetails(row: JSONObject, writable: Boolean) {
+        val id = row.getString("id")
         val ready = row.optString("status") == "ready"
-        catalog.addView(label(row.optString("reason"), 14))
-        catalog.addView(button("Lire le texte du segment") {
-            AlertDialog.Builder(this).setTitle("Texte du segment").setMessage(row.optString("text"))
-                .setPositiveButton("Fermer", null).show()
-        })
+        val content = column().apply { setPadding(dp(20), 0, dp(20), dp(12)) }
+        content.addView(label(row.getString("reason"), 14))
+        val dialog = AlertDialog.Builder(this).setTitle(rowLabel(row))
+            .setView(ScrollView(this).apply { addView(content) }).setPositiveButton("Fermer", null).create()
         if (ready) {
-            catalog.addView(button("Écouter sur le téléphone", enabled = online) { listen() })
-            catalog.addView(button("Refaire le segment", enabled = writable) {
+            content.addView(button("Écouter sur le téléphone", enabled = online) { dialog.dismiss(); listen(id) })
+            content.addView(button("Refaire le segment", enabled = writable) {
+                dialog.dismiss()
                 confirm("Refaire ce segment ?", "La version en service reste disponible jusqu’à validation de la nouvelle prise.", "Refaire") {
-                    command(request("retake"))
+                    command(request("retake", id))
                 }
             })
-            catalog.addView(button("Refaire des portions", enabled = writable) { choosePortions(row) })
+            content.addView(button("Refaire des portions", enabled = writable) { dialog.dismiss(); choosePortions(row) })
         } else {
             val allowed = inventory.optBoolean("approved") || row.optInt("rank") == 1
-            catalog.addView(button("Générer ce segment", enabled = writable && allowed) {
-                command(request("generate").put("target", "segment"))
+            content.addView(button("Générer ce segment", enabled = writable && allowed) {
+                dialog.dismiss()
+                command(request("generate", id).put("target", "segment"))
             })
         }
+        content.addView(label(row.getString("text"), 15))
+        dialog.show()
     }
 
     private fun choosePortions(row: JSONObject) {
@@ -284,7 +365,7 @@ class StoryAdminActivity : Activity() {
                 val values = listOf(null, "default") + (0 until tones.length()).map { tones.getString(it) }
                 val options = listOf("Conserver le ton actuel", "Ton du manuscrit") + values.drop(2).filterNotNull()
                 choose("Ton de la reprise", options) { index ->
-                    val action = request("retake").put("spans", JSONArray(spans))
+                    val action = request("retake", row.getString("id")).put("spans", JSONArray(spans))
                     values[index]?.let { action.put("emotion", it) }
                     command(action)
                 }
@@ -309,12 +390,16 @@ class StoryAdminActivity : Activity() {
     }
 
     private fun applySnapshot(snapshot: Snapshot, resetScroll: Boolean = false) {
+        val hasInventory = snapshot.inventory.has("approved")
+        val changed = resetScroll || !online || book != snapshot.book || status.toString() != snapshot.status.toString() ||
+            (hasInventory && inventory.toString() != snapshot.inventory.toString())
         status = snapshot.status
         online = true
         book = snapshot.book
-        if (snapshot.inventory.has("approved") || book.isEmpty()) inventory = snapshot.inventory
-        showNotice("")
-        render(resetScroll)
+        if (hasInventory || book.isEmpty()) inventory = snapshot.inventory
+        if (hasInventory) prefs.edit().putString("book", book).putString("mode", mode).apply()
+        if (player == null) showNotice("")
+        if (changed) render(resetScroll)
     }
 
     private fun refresh(force: Boolean = false) {
@@ -326,22 +411,29 @@ class StoryAdminActivity : Activity() {
             { fetch(target, selectedBook, selectedMode, previous, force) }) { applySnapshot(it) }
     }
 
-    private fun request(action: String) = JSONObject().put("action", action).put("book", book)
-        .put("mode", mode).put("segment", segment)
+    private fun request(action: String, segment: String? = null, selectedMode: String = mode) =
+        JSONObject().put("action", action).put("book", book).put("mode", selectedMode).put("segment", segment)
 
     private fun command(request: JSONObject) {
         val target = endpoint ?: return
         val selectedBook = book
         val selectedMode = mode
         work("Envoi de la commande…", {
-            AdminSsh.query(target, request)
-            fetch(target, selectedBook, selectedMode, null, true)
-        }) { applySnapshot(it) }
+            val response = AdminSsh.query(target, request)
+            fetch(target, selectedBook, selectedMode, null, true) to response
+        }) { (snapshot, response) ->
+            val newJob = response.has("id")
+            if (newJob) showTask = true
+            applySnapshot(snapshot, resetScroll = newJob)
+            val message = response.optString("message")
+            if (message.isNotBlank()) showNotice(message)
+        }
     }
 
-    private fun listen() {
+    private fun listen(segment: String, selectedMode: String = mode) {
+        if (running) return
         val target = endpoint ?: return
-        val action = request("listen")
+        val action = request("listen", segment, selectedMode)
         stopListening()
         work("Chargement du segment…", {
             val file = File.createTempFile("story-admin-", ".wav", cacheDir)
@@ -362,6 +454,7 @@ class StoryAdminActivity : Activity() {
                     setOnCompletionListener { stopListening(); showNotice("") }
                     setOnErrorListener { _, _, _ -> stopListening(); showNotice("Impossible de lire ce WAV."); true }
                 }
+                audioControl.visibility = View.VISIBLE
                 player?.prepareAsync()
             }.onFailure { stopListening(); showNotice("Impossible de lire ce WAV.") }
         }
@@ -372,6 +465,7 @@ class StoryAdminActivity : Activity() {
         player = null
         playbackFile?.delete()
         playbackFile = null
+        audioControl.visibility = View.GONE
     }
 
     private fun <T> work(message: String?, background: () -> T, done: (T) -> Unit) {
@@ -391,7 +485,7 @@ class StoryAdminActivity : Activity() {
                     showNotice(it.message.orEmpty().ifBlank { "Le PC fixe est inaccessible." })
                     if (!settings) { online = false; render() }
                 }
-                if (foreground && !settings) handler.postDelayed(poll, 6500)
+                if (foreground && !settings) handler.postDelayed(poll, if (status.optBoolean("busy")) 6500 else 15_000)
             }
         }
     }
@@ -403,7 +497,7 @@ class StoryAdminActivity : Activity() {
             "invalid" -> "À vérifier"
             else -> "À générer"
         }
-        return "${row.optInt("rank")} · ${row.optString("variant")} · $state"
+        return "Passage ${row.optInt("rank")} · ${row.optString("variant")}\n$state"
     }
 
     private fun choose(title: String, values: List<String>, selected: (Int) -> Unit) {

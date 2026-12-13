@@ -27,6 +27,7 @@ def parser():
     source.add_argument('--all-segments',action='store_true',help='Tous les textes accessibles (comportement par défaut)')
     source.add_argument('--segment',type=int,help='Un passage sur le parcours --choice')
     source.add_argument('--segment-id',help='Identifiant exact de la variante à produire')
+    source.add_argument('--include-segment-id',action='append',help='Identifiants des variantes à traiter, option répétable')
     result.add_argument('--choice',type=int,choices=(1,2),default=1)
     result.add_argument('--limit',type=int,help='Limiter le nombre de fichiers à traiter, fichiers prêts compris')
     result.add_argument('--voice',type=Path,default=ROOT/'chatterbox/Recording.wav')
@@ -98,11 +99,13 @@ def plans_for_book(args, content=None):
         raise ValueError('Compiler le balisage vocal de ce conte avant sa génération.')
     palette = Content.read(content.root/'audio/emotion_profiles.json')
     selected_id = getattr(args,'segment_id',None)
-    if selected_id:
+    selected_ids = {selected_id} if selected_id else set(getattr(args,'include_segment_id',None) or [])
+    if selected_ids:
         full_args = copy.copy(args)
         full_args.segment_id = None
-        matches = [p for p in plans_for_book(full_args,content) if p['segment_id'] == selected_id]
-        if not matches:
+        full_args.include_segment_id = None
+        matches = [p for p in plans_for_book(full_args,content) if p['segment_id'] in selected_ids]
+        if len(matches) != len(selected_ids):
             raise ValueError('Variante audio inconnue pour ce conte et ce mode.')
         return matches
     if args.segment is not None:

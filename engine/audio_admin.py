@@ -496,7 +496,7 @@ class AdminJobs:
 
     def start_audio(self, book_id, automatic=False, segment_id=None, regenerate=False, both=False, first=False,
                     regeneration_id=None, spans=None, restore_take=None, emotion=None,
-                    shutdown_when_idle=False):
+                    shutdown_when_idle=False, skip_ready=False):
         inventory = AudioInventory(self.root)
         if regenerate and not segment_id:
             raise ValueError('Sélectionner un audio pour demander une nouvelle prise.')
@@ -518,6 +518,14 @@ class AdminJobs:
             raise ValueError('Sélectionner une ancienne prise validée de ce segment.')
         if shutdown_when_idle and not self.remote_config_path.is_file():
             raise ValueError('L’extinction automatique nécessite un worker SSH configuré.')
+        remaining = None
+        if skip_ready and not regenerate and not restore_take:
+            remaining = {}
+            for mode in modes:
+                selection = [selected] if segment_id else rows[mode][:1] if first else rows[mode]
+                remaining[mode] = [row['plan']['segment_id'] for row in selection if row['status']!='ready']
+            if not any(remaining.values()):
+                return None
         if not first and not inventory.preview_approved(book_id):
             first_ids = {values[0]['plan']['segment_id'] for values in rows.values()}
             if not segment_id or segment_id not in first_ids:
@@ -526,6 +534,8 @@ class AdminJobs:
         intent = dict(kind='audio',book_id=book_id,automatic=automatic,segment_id=segment_id,
                       regenerate=regenerate,both=both,first=first,regeneration_id=token,spans=spans,
                       restore_take=restore_take,emotion=emotion,shutdown_when_idle=bool(shutdown_when_idle))
+        if skip_ready:
+            intent['skip_ready'] = True
         def specifications(folder):
             specs = []
             remote_config = None
@@ -533,6 +543,8 @@ class AdminJobs:
                 from engine.remote_audio import load_config
                 remote_config = load_config(self.remote_config_path)
             for mode in modes:
+                if remaining is not None and not remaining[mode]:
+                    continue
                 runtime = self.root/'.venv-tts/Scripts/python.exe'
                 if self.worker_threads is None:
                     command = [str(runtime) if runtime.is_file() else sys.executable,
@@ -546,6 +558,9 @@ class AdminJobs:
                     command += ['--segment-id',segment_id]
                 elif first:
                     command += ['--segment','1']
+                elif remaining is not None:
+                    for identifier in remaining[mode]:
+                        command += ['--include-segment-id',identifier]
                 if regenerate:
                     command += ['--regenerate','--regeneration-id',token]
                 for number in spans or []:
@@ -555,10 +570,10 @@ class AdminJobs:
                 if restore_take:
                     command += ['--restore-take',restore_take]
                 report = folder/('automatic' if mode else 'interactive')/'generation_status.json'
-                progress_total = 1 if segment_id or first else len(rows[mode])
+                progress_total = len(remaining[mode]) if remaining is not None else (1 if segment_id or first else len(rows[mode]))
                 progress_mode = 'Écoute automatique' if mode else 'Jeu interactif'
                 # Une action ciblée ne remplace pas le rapport du lot complet.
-                if segment_id or first:
+                if segment_id or first or remaining is not None:
                     command += ['--report',str(report)]
                 else:
                     report = self.root/'reports'/book_id/('automatic/generation_status.json' if mode else 'generation_status.json')
@@ -715,13 +730,15 @@ class AdminJobs:
                     except ProcessLookupError:
                         pass
 
-    def resume(self, shutdown_when_idle=None):
+    def resume(self, shutdown_when_idle=None, skip_ready=None):
         intent = self.snapshot().get('intent',{})
         if intent.get('kind') == 'audio':
             options = {key:value for key,value in intent.items()
                        if key not in ('kind','shutdown_after_success','shutdown_when_idle')}
             saved_shutdown = intent.get('shutdown_when_idle',intent.get('shutdown_after_success',False))
             options['shutdown_when_idle'] = bool(saved_shutdown if shutdown_when_idle is None else shutdown_when_idle)
+            if skip_ready is not None:
+                options['skip_ready'] = skip_ready
             return self.start_audio(**options)
         if intent.get('kind') == 'import':
             from engine.story_import import StoryImports

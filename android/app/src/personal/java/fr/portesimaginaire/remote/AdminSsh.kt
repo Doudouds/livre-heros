@@ -13,6 +13,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -91,6 +92,24 @@ private class PhoneIdentity private constructor(private val entry: KeyStore.Priv
 }
 
 internal object AdminSsh {
+    private class LimitedOutput(private val target: OutputStream, private val limit: Int) : OutputStream() {
+        @Volatile var received = 0
+            private set
+        @Volatile var exceeded = false
+            private set
+
+        override fun write(value: Int) = write(byteArrayOf(value.toByte()))
+
+        override fun write(bytes: ByteArray, offset: Int, length: Int) {
+            if (length > limit - received) {
+                exceeded = true
+                throw IOException("Réponse du PC trop volumineuse.")
+            }
+            target.write(bytes, offset, length)
+            received += length
+        }
+    }
+
     fun publicKey(): String = "ssh-rsa ${Base64.getEncoder().encodeToString(PhoneIdentity.load().publicKeyBlob)} conte-admin-android"
 
     fun query(endpoint: AdminEndpoint, request: JSONObject): JSONObject = ByteArrayOutputStream().use { output ->
@@ -132,30 +151,26 @@ internal object AdminSsh {
             session.connect(8_000)
             val channel = session.openChannel("exec") as ChannelExec
             try {
+                val response = LimitedOutput(output, limit)
                 channel.setCommand("conte-admin-v1 $token")
                 channel.setInputStream(null)
                 channel.setErrStream(errors)
-                channel.inputStream.use { input ->
-                    channel.connect(8_000)
-                    val deadline = SystemClock.elapsedRealtime() + 55_000
-                    val buffer = ByteArray(16_384)
-                    var total = 0
-                    while (true) {
-                        if (SystemClock.elapsedRealtime() >= deadline) error("Délai de réponse du PC dépassé.")
-                        val available = input.available()
-                        if (available > 0) {
-                            val count = input.read(buffer, 0, minOf(available, buffer.size))
-                            if (count < 0) break
-                            total += count
-                            check(total <= limit) { "Réponse du PC trop volumineuse." }
-                            output.write(buffer, 0, count)
-                        } else if (channel.isClosed) {
-                            break
-                        } else {
-                            Thread.sleep(25)
-                        }
+                // Drain packets directly on the SSH receiver instead of filling the channel's pipe.
+                channel.setOutputStream(response, true)
+                channel.connect(8_000)
+                var previous = 0
+                var deadline = SystemClock.elapsedRealtime() + 55_000
+                while (!channel.isClosed && !response.exceeded) {
+                    val now = SystemClock.elapsedRealtime()
+                    val received = response.received
+                    if (received != previous) {
+                        previous = received
+                        deadline = now + 55_000
                     }
+                    check(now < deadline) { "Le transfert SSH a cessé de progresser ($received octets reçus)." }
+                    Thread.sleep(25)
                 }
+                check(!response.exceeded) { "Réponse du PC trop volumineuse." }
                 check(channel.exitStatus == 0) {
                     errors.toString(Charsets.UTF_8.name()).trim().ifEmpty { "Le PC a interrompu la commande SSH." }
                 }

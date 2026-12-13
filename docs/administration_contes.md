@@ -255,10 +255,14 @@ pas copiés sur Debian.
 
 Installer l’[édition personnelle](application_android.md#compilation) puis ouvrir
 **Administration des contes**. Cette entrée est accessible dès l’accueil, même
-quand aucun lecteur n’est associé. Elle permet de compléter les deux modes, de
-générer un segment, de refaire un segment ou ses portions et d’écouter le WAV
-validé sur le téléphone. Pour un nouveau conte déjà intégré, générer et écouter
-les deux premiers audios, puis les valider avant de compléter les lots.
+quand aucun lecteur n’est associé. Sous le titre du conte, le jeu et l’écoute
+automatique affichent chacun le nombre de fichiers prêts. Le bouton du mode
+ouvre sa liste de segments. Les WAV validés peuvent s’écouter directement avec
+**Écouter**. Toucher la ligne d’un passage donne accès à son texte, à la
+génération ciblée et aux nouvelles prises. **Compléter** traite les fichiers
+restants, en écartant les WAV déjà prêts. Pour un nouveau conte déjà intégré,
+écouter les deux débuts puis les valider avant de compléter les lots. Si un
+début manque, **Générer les débuts manquants** traite uniquement ce qui manque.
 L’import et la relecture du manuscrit restent dans le panneau PC.
 
 Les calculs, journaux et reprises restent sur le PC fixe. Après une coupure
@@ -311,7 +315,8 @@ clé et retirer l’ancienne. La clé du portable conserve son usage habituel.
 
 ### Éteindre le PC fixe
 
-Dans le panneau Android, toucher **Éteindre le PC fixe** et confirmer. Le worker
+Dans le panneau Android, ouvrir **Suivi des tâches et extinction du PC**, puis
+toucher **Éteindre le PC fixe** et confirmer. Le worker
 vérifie que le calcul est à l’arrêt avant de programmer l’extinction une minute
 plus tard. Le compte du worker doit disposer du même droit Debian que le panneau
 PC, `sudo -n /usr/sbin/shutdown -h +1`. Pour vérifier l’autorisation sans éteindre

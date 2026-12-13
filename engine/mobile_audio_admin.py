@@ -69,13 +69,14 @@ def job_request(data, jobs):
         job = current_job(jobs,False)
         if not job.get('can_resume') or job['id'] != data.get('job'):
             raise ValueError('La dernière tâche ne peut pas être reprise. Actualiser son état.')
-        return jobs.current['intent']['book_id'],lambda: jobs.resume(shutdown_when_idle=False)
+        return jobs.current['intent']['book_id'],lambda: jobs.resume(shutdown_when_idle=False,skip_ready=True)
     book = data.get('book')
     mode = data.get('mode')
     if not isinstance(book,str) or not re.fullmatch(r'[A-Za-z0-9_-]+',book) or mode not in ('interactive','automatic'):
         raise ValueError('Conte ou mode invalide.')
     options = dict(automatic=mode=='automatic')
     if action == 'generate':
+        options['skip_ready'] = True
         target = data.get('target')
         if target == 'both':
             options['both'] = True
@@ -110,6 +111,9 @@ def supervise(root, threads, data):
         if not marker.is_file():
             atomic_json(marker,{'last_synced_ns':time.time_ns()})
         job = start()
+        if job is None:
+            print(json.dumps({'message':'Les audios demandés sont déjà prêts.'}),flush=True)
+            return
         stop_file = Path(job['folder'])/'mobile-stop.json'
         try:
             print(json.dumps({'id':Path(job['folder']).name}),flush=True)
@@ -172,20 +176,24 @@ def dispatch(root, threads, data):
         with worker_operation(root):
             inventory.approve_previews(book)
         return {'approved':True}
-    rows = inventory.rows(book,mode=='automatic')
     if action == 'listen':
-        row = selected_row(rows,data)
+        row = selected_row(inventory.rows(book,mode=='automatic'),data)
         if row['status'] != 'ready':
             raise ValueError('Ce fichier audio n’est pas validé.')
         with open(row['plan']['output_file'],'rb') as audio:
             shutil.copyfileobj(audio,sys.stdout.buffer)
         return None
+    by_mode = {name:inventory.rows(book,name=='automatic') for name in ('interactive','automatic')}
+    summaries = {name:dict(total=len(rows),ready=sum(row['status']=='ready' for row in rows),
+                           first=dict(id=rows[0]['plan']['segment_id'],status=rows[0]['status']))
+                 for name,rows in by_mode.items()}
     return dict(approved=inventory.preview_approved(book),
+                modes=summaries,
                 tones=list(Content.read(root/'audio/emotion_profiles.json')['profiles']),
                 rows=[dict(id=row['plan']['segment_id'],rank=row['rank'],variant=row['variant'],
                            status=row['status'],reason=row['reason'][:1000],text=row['plan']['text'],
                            spans=[dict(text=span['text'],emotion=span['emotion']) for span in row['voice_spans']])
-                      for row in rows])
+                      for row in by_mode[mode]])
 
 
 def main(argv=None):
