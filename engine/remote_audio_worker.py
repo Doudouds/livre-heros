@@ -1,5 +1,6 @@
 """Worker Linux appelé par le panneau via SSH ; aucune dépendance graphique."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -97,15 +98,58 @@ def sync_marker(root, book):
     return folder/f'{book}.json'
 
 
-def acknowledge(root, book):
+def acknowledge(root, book, request_id):
+    from audio.tts_batch import atomic_json, batch_lock
+
     if not book or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in book):
         raise ValueError('Identifiant de conte distant invalide.')
+    if not re.fullmatch(r'[0-9a-fA-F-]+',request_id):
+        raise ValueError('Identifiant distant invalide.')
+    result = Path(root)/'.remote_admin/results'/f'{request_id}.json'
+    exported = json.loads(result.read_text(encoding='utf-8'))
+    if exported['book'] != book:
+        raise ValueError('Le résultat distant appartient à un autre conte.')
     marker=sync_marker(root,book)
-    marker.write_text(json.dumps({'last_synced_ns':time.time_ns()}),encoding='utf-8')
+    with batch_lock(marker.with_suffix('.lock')):
+        previous = json.loads(marker.read_text(encoding='utf-8')) if marker.is_file() else {}
+        atomic_json(marker,{'last_synced_ns':max(previous.get('last_synced_ns',0),exported['through_ns'])})
     return 0
 
 
+def shutdown_pending(root):
+    try:
+        until = float((Path(root)/'.remote_admin/shutdown-until').read_text())
+        return 0 < until-time.monotonic() <= 75
+    except (OSError,ValueError):
+        return False
+
+
+@contextmanager
+def worker_operation(root):
+    from audio.tts_batch import batch_lock
+
+    with batch_lock(Path(root)/'.remote_admin/.operation.lock'):
+        if shutdown_pending(root):
+            raise ValueError('L’extinction du PC fixe est programmée.')
+        yield
+
+
+def schedule_poweroff(root):
+    with worker_operation(root):
+        marker = Path(root)/'.remote_admin/shutdown-until'
+        marker.write_text(str(time.monotonic()+75))
+        try:
+            subprocess.run(['sudo','-n','/usr/sbin/shutdown','-h','+1'],check=True,
+                           stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,timeout=10)
+        except (OSError,subprocess.SubprocessError) as exc:
+            marker.unlink(missing_ok=True)
+            detail = getattr(exc,'stderr','') or str(exc)
+            raise ValueError('Impossible de programmer l’extinction : '+detail.strip()) from exc
+
+
 def run(root, request_id, book, source_archive, report_path, generator_args):
+    from audio.tts_batch import atomic_json
+
     root = Path(root).resolve()
     if not request_id or any(c not in '0123456789abcdef-' for c in request_id.lower()):
         raise ValueError('Identifiant distant invalide.')
@@ -159,10 +203,12 @@ def run(root, request_id, book, source_archive, report_path, generator_args):
         code = 130
     finally:
         pid_file.unlink(missing_ok=True)
+        through_ns = time.time_ns()
         files = changed_files(root, book, since_ns, request_id, report_path)
         with tarfile.open(result_archive, 'w:gz') as archive:
             for path in files:
                 archive.add(path, arcname=path.relative_to(root).as_posix(), recursive=False)
+        atomic_json(result_archive.with_name(f'{request_id}.json'),{'book':book,'through_ns':through_ns})
         print(f'\nRésultats préparés : {len(files)} fichiers à rapatrier.', flush=True)
     return code
 
@@ -170,8 +216,8 @@ def run(root, request_id, book, source_archive, report_path, generator_args):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description=__doc__)
-    if not argv or argv[0] not in ('run','cancel','ack','export'):
-        parser.error('indiquer run, cancel, ack ou export')
+    if not argv or argv[0] not in ('run','cancel','ack','export','shutdown'):
+        parser.error('indiquer run, cancel, ack, export ou shutdown')
     action=argv.pop(0)
     if action == 'run':
         if '--' in argv:
@@ -182,25 +228,29 @@ def main(argv=None):
     else:
         options,generator_args=argv,[]
     parser.add_argument('--root', required=True)
-    parser.add_argument('--request-id', required=True)
+    parser.add_argument('--request-id', required=action!='shutdown')
     parser.add_argument('--book', default='')
     parser.add_argument('--source-archive', default='')
     parser.add_argument('--report-path', default='')
     parser.add_argument('--segment-id', default='')
     args = parser.parse_args(options)
     try:
+        if action == 'shutdown':
+            schedule_poweroff(args.root)
+            return 0
         if action == 'cancel':
             return cancel(args.root, args.request_id)
         if action == 'ack':
             if not args.book:
                 raise ValueError('Le nom du conte est requis pour accuser réception.')
-            return acknowledge(args.root,args.book)
+            return acknowledge(args.root,args.book,args.request_id)
         if action == 'export':
             if not all(re.fullmatch(r'[a-zA-Z0-9_-]+',v) for v in (args.book,args.segment_id)):
                 raise ValueError('Conte ou segment distant invalide.')
             export_ready_audio(args.root,args.book,args.report_path,args.segment_id,sys.stdout.buffer)
             return 0
-        return run(args.root,args.request_id,args.book,args.source_archive,args.report_path,generator_args)
+        with worker_operation(args.root):
+            return run(args.root,args.request_id,args.book,args.source_archive,args.report_path,generator_args)
     except Exception as exc:
         print(f'Worker audio : {exc}', file=sys.stderr, flush=True)
         return 1

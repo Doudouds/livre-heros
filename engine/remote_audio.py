@@ -187,7 +187,13 @@ def matches_plan(receipt, plan):
 def localize_receipt_identities(paths, root, generator_args):
     """Recompute output identities with local plan paths after an SSH run."""
     root = Path(root).resolve()
-    plans = local_audio_plans(root,generator_args)
+    args = list(generator_args)
+    if '--book' in args[:-1]:
+        book = args[args.index('--book')+1]
+        plans = local_audio_plans(root,['--book',book])
+        plans.update(local_audio_plans(root,['--book',book,'--automatic']))
+    else:
+        plans = local_audio_plans(root,args)
     for path in paths:
         if path.suffix.lower() != '.json' or not path.name.lower().endswith('.wav.json'):
             continue
@@ -336,7 +342,7 @@ def run_remote(root, config_path, request_id, book, generator_args):
             localize_result_paths(extracted,root,config['root'])
             localize_receipt_identities(extracted,root,generator_args)
             try:
-                acknowledge_remote(config,book)
+                acknowledge_remote(config,book,request_id)
             except (OSError, subprocess.SubprocessError) as exc:
                 print(f'Accusé de réception distant différé : {exc}', file=sys.stderr, flush=True)
         except subprocess.CalledProcessError:
@@ -345,7 +351,9 @@ def run_remote(root, config_path, request_id, book, generator_args):
             print('Le worker distant n’a pas pu rapatrier son rapport de fin.', file=sys.stderr, flush=True)
         finally:
             try:
-                checked_ssh(config, f"rm -f -- {shlex.quote(config['root']+'/'+result_relative)}")
+                artifacts = [config['root']+'/'+result_relative,
+                             f"{config['root']}/.remote_admin/results/{request_id}.json"]
+                checked_ssh(config, f"rm -f -- {shlex.join(artifacts)}")
             except (OSError, subprocess.SubprocessError):
                 pass
         return code
@@ -366,7 +374,8 @@ def checked_ssh(config, remote_command, timeout=30):
 def schedule_shutdown(config_path):
     """Schedule shutdown only after remote results have been transferred."""
     config = load_config(config_path)
-    command = shlex.join(['sudo','-n','/usr/sbin/shutdown','-h','+1'])
+    worker = shlex.join([config['python'],'-m','engine.remote_audio_worker','shutdown','--root',config['root']])
+    command = f"cd {shlex.quote(config['root'])} && {worker}"
     try:
         checked_ssh(config,command,timeout=15)
     except subprocess.CalledProcessError as exc:
@@ -375,9 +384,9 @@ def schedule_shutdown(config_path):
                            (f' {detail}' if detail else ' Vérifier les droits sudo du compte SSH.')) from exc
 
 
-def acknowledge_remote(config, book):
+def acknowledge_remote(config, book, request_id):
     command = [config['python'], '-m', 'engine.remote_audio_worker', 'ack',
-               '--root', config['root'], '--request-id', '00000000000000000000000000000000',
+               '--root', config['root'], '--request-id', request_id,
                '--book', book]
     checked_ssh(config, f"cd {shlex.quote(config['root'])} && {shlex.join(command)}", timeout=12)
 

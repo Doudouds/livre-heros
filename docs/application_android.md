@@ -103,16 +103,21 @@ JDK 17 ou plus récent et SDK Android 36 sont nécessaires. Le premier lancement
 peut télécharger des dépendances depuis Google et Maven Central.
 
 ```powershell
-cd android
-.\gradlew.bat --no-daemon testDebugUnitTest lintDebug assembleDebug
+.\Compiler_Application_Android.cmd
+.\Compiler_Application_Android.cmd personal
 ```
 
-Le lanceur copie `android/app/build/outputs/apk/debug/app-debug.apk` vers
-`dist/android/LesPortesImaginaire.apk` uniquement après réussite des contrôles.
-L’APK est signée avec la clé de développement locale gérée par les outils
-Android. Cette clé, `local.properties`, les caches, les sorties de compilation
-et l’APK sont exclus de Git. Une publication en magasin demandera une signature
-de distribution distincte ; aucune publication en magasin n’est faite ici.
+Le premier appel produit `dist/android/LesPortesImaginaire.apk`, l’édition de
+distribution. Le second produit `dist/android/LesPortesImaginaire-Personnel.apk`,
+avec un identifiant Android distinct pour permettre l’installation des deux
+éditions sur le même téléphone. Le bouton, l’activité et la bibliothèque SSH
+sont compilés exclusivement dans l’édition personnelle. Le lien du lecteur
+`/android` propose l’édition de distribution.
+
+Les APK de test sont signés avec la clé de développement locale. Cette clé,
+`local.properties`, les caches, les sorties de compilation et les APK sont
+exclus de Git. Pour Google Play, préparer l’édition `distributionRelease` avec
+une signature de distribution.
 
 L’application requiert **Android 8 / API 26** ou plus récent et cible l’API 36.
 Ce niveau cible permet la connexion locale avec la permission normale
@@ -136,7 +141,8 @@ commandes utilisent les mêmes routes authentifiées que la télécommande web.
 Les tests JVM couvrent les adresses, le filtrage du réseau local, l’association
 par code, la lecture des deux catalogues audio, les deux choix, le mode
 automatique, la progression, les fichiers absents, les révisions, les refus
-d’authentification et les redirections. `lintDebug` vérifie la compatibilité des
+d’authentification et les redirections. `lintDistributionDebug` et
+`lintPersonalDebug` vérifient la compatibilité des
 API Android et des ressources. Le contrôle PC s’exécute séparément :
 
 ```powershell
@@ -167,17 +173,17 @@ et **31 tests PC**. Les **deux tests d’intégration sur le Google Pixel 10a de
 l’utilisateur, sous Android 17**, passent : découverte par diffusion sur son
 Wi-Fi réel, connexion, catalogue, commandes audio et cycle de vie. Les tests
 utilisent le projet Android Studio et ciblent explicitement ce téléphone.
-La version installée est ensuite conservée avec la tâche `installDebug`.
+La version installée est ensuite conservée avec la tâche `installDistributionDebug`.
 
 Exemple de lancement depuis le projet Android Studio avec un téléphone connecté :
 
 ```powershell
 $env:ANDROID_SERIAL = 'IDENTIFIANT_DU_TELEPHONE'
-.\gradlew.bat --no-daemon connectedDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.readerAddress=http://ADRESSE_DU_PC:PORT' '-Pandroid.testInstrumentationRunnerArguments.readerCode=CODE_A_HUIT_CHIFFRES' '-Pandroid.testInstrumentationRunnerArguments.discoveryTarget=broadcast'
-.\gradlew.bat --no-daemon installDebug
+.\gradlew.bat --no-daemon connectedDistributionDebugAndroidTest '-Pandroid.testInstrumentationRunnerArguments.readerAddress=http://ADRESSE_DU_PC:PORT' '-Pandroid.testInstrumentationRunnerArguments.readerCode=CODE_A_HUIT_CHIFFRES' '-Pandroid.testInstrumentationRunnerArguments.discoveryTarget=broadcast'
+.\gradlew.bat --no-daemon installDistributionDebug
 ```
 
-La tâche de tests connectés peut désinstaller les APK à sa fin ; `installDebug`
+La tâche de tests connectés peut désinstaller les APK à sa fin ; `installDistributionDebug`
 remet l’application principale sur l’appareil. Le serveur utilisé pour ces
 essais doit rester distinct de la session habituelle, car le test audio
 commence et recommence le Roi-grenouille.

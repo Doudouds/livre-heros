@@ -64,6 +64,10 @@ class MainActivity : Activity() {
             }
         }.apply { textSize = 12f; minWidth = 0 }, LinearLayout.LayoutParams(dp(82), dp(46)))
         root.addView(header)
+        administrationEntry()?.let { open ->
+            root.addView(button("Administration des contes", primary = false, action = open),
+                matchWrap().apply { setMargins(dp(20), 0, dp(20), dp(8)) })
+        }
         connectionStatus = text("Connexion au lecteur…", 12, muted).apply { setPadding(dp(22), 0, dp(22), dp(10)) }
         root.addView(connectionStatus)
         notice = text("", 13, Color.rgb(116, 68, 44)).apply {

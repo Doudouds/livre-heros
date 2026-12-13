@@ -232,7 +232,8 @@ class RemoteAudioTests(unittest.TestCase):
                 schedule_shutdown(config)
             args=checked.call_args.args
             self.assertEqual(args[0]['target'],'edouard@debianPC')
-            self.assertEqual(args[1],'sudo -n /usr/sbin/shutdown -h +1')
+            self.assertIn(' -m engine.remote_audio_worker shutdown --root ',args[1])
+            self.assertTrue(args[1].endswith('/home/edouard/livre-heros-worker'))
             self.assertEqual(checked.call_args.kwargs['timeout'],15)
 
     def test_remote_run_bootstraps_worker_before_invoking_module(self):

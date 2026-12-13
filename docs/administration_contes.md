@@ -250,3 +250,69 @@ immédiat a échoué. Les tons, le mode automatique, les reçus,
 les rapports, l’arrêt et la reprise suivent le même parcours que pour une
 génération locale. Les modèles et dépendances installés sur le portable ne sont
 pas copiés sur Debian.
+
+## Administrer les générations depuis Android
+
+Installer l’[édition personnelle](application_android.md#compilation) puis ouvrir
+**Administration des contes**. Cette entrée est accessible dès l’accueil, même
+quand aucun lecteur n’est associé. Elle permet de compléter les deux modes, de
+générer un segment, de refaire un segment ou ses portions et d’écouter le WAV
+validé sur le téléphone. Pour un nouveau conte déjà intégré, générer et écouter
+les deux premiers audios, puis les valider avant de compléter les lots.
+L’import et la relecture du manuscrit restent dans le panneau PC.
+
+Les calculs, journaux et reprises restent sur le PC fixe. Après une coupure
+du Wi-Fi ou la fermeture de l’application, rouvrir le panneau pour retrouver
+l’état. **Reprendre la dernière tâche** relance la demande enregistrée, avec
+son identifiant et ses prises vérifiées. **Arrêter la tâche** arrête le calcul.
+Pour récupérer les fichiers sur le portable, lancer ensuite **Compléter les
+deux versions** depuis son panneau, avec le même conte et les mêmes sources.
+Le worker transfère ses nouveaux résultats et réutilise ses WAV validés.
+
+### Associer la clé du téléphone au worker Debian
+
+Mettre le worker à jour avec le module `engine.mobile_audio_admin` et les
+modules audio du projet. Une génération via le panneau PC met le code du worker
+à jour également. L’application se connecte directement au serveur OpenSSH
+existant. Sur Debian, relever l’empreinte publique RSA depuis un terminal de
+confiance, par exemple depuis le portable déjà autorisé en SSH.
+
+```sh
+ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub
+```
+
+Sur Android, toucher **Copier la clé publique du téléphone**. La clé privée
+reste dans Android Keystore. Depuis une session de confiance sur Debian ouverte
+avec le compte du worker, exécuter la commande ci-dessous puis coller la clé
+publique sur une seule ligne.
+
+```sh
+IFS= read -r PHONE_PUBLIC_KEY
+```
+
+Adapter le chemin d’exemple à la racine du worker et `--threads` à son réglage
+avant d’exécuter ce second bloc dans la même session.
+
+```sh
+install -d -m 700 ~/.ssh
+umask 077
+if printf '%s\n' "$PHONE_PUBLIC_KEY" | ssh-keygen -lf -; then
+    printf '%s %s\n' 'restrict,command="cd /home/edouard/livre-heros-worker && exec .venv-tts/bin/python -m engine.mobile_audio_admin --threads 4"' "$PHONE_PUBLIC_KEY" >> ~/.ssh/authorized_keys
+    chmod 600 ~/.ssh/authorized_keys
+fi
+```
+
+Dans l’application, renseigner l’adresse du PC fixe joignable depuis le
+téléphone, le port SSH (généralement 22), le compte du worker et l’empreinte RSA
+`SHA256:…`. Toucher **Connecter**. Le téléphone réutilise ses réglages et sa clé.
+Pour retirer son accès, supprimer la ligne de cette clé dans `authorized_keys`.
+Après une réinstallation qui efface les données de l’app, autoriser sa nouvelle
+clé et retirer l’ancienne. La clé du portable conserve son usage habituel.
+
+### Éteindre le PC fixe
+
+Dans le panneau Android, toucher **Éteindre le PC fixe** et confirmer. Le worker
+vérifie que le calcul est à l’arrêt avant de programmer l’extinction une minute
+plus tard. Le compte du worker doit disposer du même droit Debian que le panneau
+PC, `sudo -n /usr/sbin/shutdown -h +1`. Pour vérifier l’autorisation sans éteindre
+la machine, utiliser `sudo -n -l /usr/sbin/shutdown -h +1`.

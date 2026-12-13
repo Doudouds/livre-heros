@@ -398,10 +398,11 @@ def hidden_process_options():
 
 class AdminJobs:
     """Un seul travail à la fois ; aucune attente ni inférence sur le thread Tk."""
-    def __init__(self, root=ROOT, popen=None):
+    def __init__(self, root=ROOT, popen=None, worker_threads=None):
         self.root = Path(root).resolve()
         self.folder = self.root/'reports/admin'
         self.popen = popen or subprocess.Popen
+        self.worker_threads = worker_threads
         self.lock = threading.RLock()
         self.process = None
         self.thread = None
@@ -528,12 +529,17 @@ class AdminJobs:
         def specifications(folder):
             specs = []
             remote_config = None
-            if self.remote_config_path.is_file():
+            if self.worker_threads is None and self.remote_config_path.is_file():
                 from engine.remote_audio import load_config
                 remote_config = load_config(self.remote_config_path)
             for mode in modes:
                 runtime = self.root/'.venv-tts/Scripts/python.exe'
-                command = [str(runtime) if runtime.is_file() else sys.executable,str(self.root/'generer_audio_conte.py'),'--book',book_id]
+                if self.worker_threads is None:
+                    command = [str(runtime) if runtime.is_file() else sys.executable,
+                               str(self.root/'generer_audio_conte.py'),'--book',book_id]
+                else:
+                    command = [sys.executable,'-m','tools.generate_story_audio','--book',book_id,
+                               '--threads',str(self.worker_threads)]
                 if mode:
                     command.append('--automatic')
                 if segment_id:
@@ -704,7 +710,10 @@ class AdminJobs:
                         except OSError:
                             pass
                 else:
-                    os.killpg(process.pid,signal.SIGTERM)
+                    try:
+                        os.killpg(process.pid,signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
 
     def resume(self, shutdown_when_idle=None):
         intent = self.snapshot().get('intent',{})
